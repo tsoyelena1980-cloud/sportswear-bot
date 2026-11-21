@@ -1,0 +1,9 @@
+{
+  "framework": null,
+  "buildCommand": "node scripts/prepare-public.mjs",
+  "functions": {
+    "api/**/*.ts": {
+      "includeFiles": "config/**"
+    }
+  }
+}

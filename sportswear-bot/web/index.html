@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Спортодежда — подбор экипировки за 1 минуту</title>
+  <meta name="description" content="Подберём спортивную одежду по размеру за минуту. Скидка 5% на первый заказ. Командная форма оптом, наносим номера, фамилии и логотипы.">
+  <meta name="theme-color" content="#F1EEE6">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Sans+Extra+Condensed:wght@700;800&family=Golos+Text:wght@400;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <a class="wordmark" href="#start">Спортодежда</a>
+      <button class="header-btn" type="button" data-open-quiz>Подбор</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="start">
+      <div class="wrap hero-grid">
+        <div>
+          <p class="rule meta"><span>00</span><span>Старт</span></p>
+          <h1 class="display">Одежда для тренировок. Размер подберём за минуту</h1>
+          <p class="lead">Фитнес, бег, йога, футбол. Ответьте на вопросы — менеджер пришлёт 3 варианта и скидку 5%.</p>
+          <button class="btn fit" type="button" data-open-quiz>Подобрать за 1 минуту →</button>
+        </div>
+        <div class="shot">
+          <img src="/images/hero-kit.jpg" alt="Синяя футболка и белые шорты для тренировки">
+        </div>
+      </div>
+    </section>
+
+    <section id="categories">
+      <div class="wrap">
+        <p class="rule meta"><span>01</span><span>Дорожки</span></p>
+        <h2>Для какого спорта подбираем</h2>
+        <div class="lanes">
+          <article class="bib">
+            <i class="pin tl" aria-hidden="true"></i><i class="pin tr" aria-hidden="true"></i>
+            <img class="lane-photo" src="/images/tee-gym.jpg" alt="Футболка для зала">
+            <p class="meta">01</p>
+            <h3>Фитнес</h3>
+            <p>Зал, 2–4 тренировки в неделю.</p>
+            <button class="text-btn" type="button" data-sport="fitness">Подобрать для зала →</button>
+          </article>
+          <article class="bib">
+            <img class="lane-photo" src="/images/run-kit.jpg" alt="Майка, шорты и носки для бега">
+            <p class="meta">02</p>
+            <h3>Бег</h3>
+            <p>Дорожка, улица, холодный сезон.</p>
+            <button class="text-btn" type="button" data-sport="running">Подобрать для бега →</button>
+          </article>
+          <article class="bib">
+            <img class="lane-photo" src="/images/leggings.jpg" alt="Коралловые леггинсы">
+            <p class="meta">03</p>
+            <h3>Йога</h3>
+            <p>Мягкие ткани, свободный крой.</p>
+            <button class="text-btn" type="button" data-sport="yoga">Подобрать для йоги →</button>
+          </article>
+          <article class="bib">
+            <img class="lane-photo" src="/images/team-kits.jpg" alt="Белые футболки со знаком сбоку">
+            <p class="meta">04</p>
+            <h3>Футбол</h3>
+            <p>Форма для игры и тренировок.</p>
+            <button class="text-btn" type="button" data-sport="football">Подобрать для футбола →</button>
+          </article>
+          <article class="bib">
+            <img class="lane-photo" src="/images/tracksuit.jpg" alt="Изумрудный спортивный костюм">
+            <p class="meta">05</p>
+            <h3>Команды</h3>
+            <p>Опт от 5 комплектов. Наносим номера, фамилии и логотипы.</p>
+            <button class="text-btn" type="button" data-audience="team">Посчитать на команду →</button>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="hits">
+      <div class="wrap">
+        <p class="rule meta"><span>02</span><span>Вещи</span></p>
+        <h2>Что чаще берут</h2>
+        <div class="catalog" id="catalog"></div>
+      </div>
+    </section>
+
+    <section id="facts">
+      <div class="wrap">
+        <p class="rule meta"><span>03</span><span>Табло</span></p>
+        <h2>Цифры, которые можно проверить</h2>
+        <div class="board" aria-label="Условия">
+          <div><strong>14</strong><span>дней на обмен, если вещь с бирками</span></div>
+          <div><strong class="hot">1</strong><span>минута на подбор в квизе</span></div>
+          <div><strong>5%</strong><span>скидка на первый заказ, промокод в боте</span></div>
+          <div><strong>от 5</strong><span>комплектов для команды, с номерами и логотипами</span></div>
+        </div>
+        <p class="hint">Срок обмена — из описания проекта. Перед оплатой менеджер подтвердит условия.</p>
+      </div>
+    </section>
+
+    <section class="field-band" id="team">
+      <div class="wrap">
+        <p class="rule meta"><span>04</span><span>Поле</span></p>
+        <h2>Форма на команду. Оптом, от 5 комплектов</h2>
+        <img class="team-photo" src="/images/team-form.jpg" alt="Игровые комплекты футбольной формы: футболки и шорты">
+        <p class="lead">Игровая форма, костюмы, худи и ветровки. Наносим номера, фамилии и логотипы.</p>
+        <p class="note">Номера, фамилии и логотипы</p>
+        <button class="btn fit" type="button" data-audience="team">Получить смету →</button>
+      </div>
+    </section>
+
+    <section id="sizes">
+      <div class="wrap">
+        <p class="rule meta"><span>05</span><span>Размеры</span></p>
+        <h2>Ориентир по обхвату груди</h2>
+        <table>
+          <thead><tr><th>Размер</th><th>Грудь, см</th></tr></thead>
+          <tbody>
+            <tr><td>XS</td><td>80–88</td></tr>
+            <tr><td>S</td><td>88–96</td></tr>
+            <tr><td>M</td><td>96–104</td></tr>
+            <tr><td>L</td><td>104–112</td></tr>
+            <tr><td>XL</td><td>112–120</td></tr>
+            <tr><td>XXL</td><td>120–128</td></tr>
+            <tr><td>3XL</td><td>128–136</td></tr>
+          </tbody>
+        </table>
+        <p class="hint">Это общий ориентир, не мерка конкретной модели. Если цифра между размерами — в квизе выберите «Не знаю».</p>
+        <button class="btn secondary fit" type="button" data-open-quiz>Не уверены? Подберём в квизе →</button>
+      </div>
+    </section>
+
+    <section id="reviews">
+      <div class="wrap">
+        <p class="rule meta"><span>06</span><span>Отзывы</span></p>
+        <h2>Отзывы появятся после заказов</h2>
+        <div class="reviews">
+          <p>Здесь будут отзывы клиентов с фото вещи или скрином переписки — только с их согласия. Пока таких записей нет, и мы не ставим выдуманные имена.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="delivery">
+      <div class="wrap">
+        <p class="rule meta"><span>07</span><span>Доставка</span></p>
+        <h2>Как получите заказ</h2>
+        <p>Менеджер работает пн–сб, 9:00–18:00 по Ташкенту. В ответе на заявку напишет срок, способ доставки и оплату.</p>
+        <p>Обмен — 14 дней, если вещь не носили и бирки на месте. Стоимость доставки на сайте не указана: её подтверждает менеджер.</p>
+      </div>
+    </section>
+
+    <section id="faq">
+      <div class="wrap">
+        <p class="rule meta"><span>08</span><span>Вопросы</span></p>
+        <h2>Коротко по делу</h2>
+        <div class="faq">
+          <details open>
+            <summary>Как понять свой размер?</summary>
+            <p>Сверьте обхват груди с таблицей выше. Если сомневаетесь, в квизе нажмите «Не знаю — помогите подобрать» и по желанию укажите рост и вес.</p>
+          </details>
+          <details>
+            <summary>Можно ли вернуть вещь?</summary>
+            <p>Обмен и возврат в течение 14 дней, если вещь не носили и сохранили бирки. Перед оплатой менеджер ещё раз подтвердит срок.</p>
+          </details>
+          <details>
+            <summary>Делаете ли нанесение номеров и логотипов?</summary>
+            <p>Да. На командную форму наносим номера, фамилии и логотипы.</p>
+          </details>
+          <details>
+            <summary>Когда действует скидка 5%?</summary>
+            <p>После квиза. Промокод приходит в Telegram-боте и действует на первый заказ.</p>
+          </details>
+          <details>
+            <summary>Сколько комплектов в оптовом заказе?</summary>
+            <p>От 5 комплектов. В квизе укажите количество и дату — менеджер пришлёт предварительный расчёт.</p>
+          </details>
+          <details>
+            <summary>Что если закрыть квиз на середине?</summary>
+            <p>Ответы остаются в этом браузере. Кнопка внизу экрана вернёт на тот же шаг.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section id="finish">
+      <div class="wrap">
+        <p class="rule meta"><span>09</span><span>Финиш</span></p>
+        <h2>6 вопросов. Свой номер. Скидка 5%</h2>
+        <p class="lead">Подборка из 3 вариантов придёт менеджеру сразу. Промокод заберёте в боте.</p>
+        <button class="btn fit" type="button" data-open-quiz>Подобрать за 1 минуту →</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <p class="rule meta"><span>10</span><span>Трибуна</span></p>
+      <div class="footer-links">
+        <a id="bot-link" href="https://t.me/" >Написать в Telegram</a>
+        <a href="/privacy.html">Политика конфиденциальности</a>
+        <span>Пн–сб, 9:00–18:00</span>
+      </div>
+      <p class="tribune">Спортодежда</p>
+    </div>
+  </footer>
+
+  <div class="dock" id="dock">
+    <button class="btn" type="button" id="dock-btn" data-open-quiz>Подобрать за 1 минуту →</button>
+  </div>
+
+  <div class="ticket-layer" id="ticket" hidden>
+    <div class="scrim" data-close-ticket></div>
+    <div class="ticket bib" role="dialog" aria-labelledby="ticket-title">
+      <i class="pin tl" aria-hidden="true"></i><i class="pin tr" aria-hidden="true"></i>
+      <p class="meta">6 вопросов · −5% за подбор</p>
+      <h2 id="ticket-title">Подберём форму за минуту</h2>
+      <p>Ответьте на вопросы и получите 3 варианта плюс скидку 5% на первый заказ.</p>
+      <button class="btn" type="button" id="ticket-start">Начать подбор →</button>
+      <button class="text-btn" type="button" data-close-ticket>Позже</button>
+    </div>
+  </div>
+
+  <div class="quiz" id="quiz" hidden>
+    <div class="scrim" data-close-quiz></div>
+    <div class="quiz-panel" role="dialog" aria-modal="true" aria-labelledby="quiz-title">
+      <div class="quiz-top">
+        <button class="text-btn" type="button" data-close-quiz>Закрыть</button>
+        <span class="meta" id="quiz-kicker">Подбор</span>
+      </div>
+      <div class="quiz-scroll" id="quiz-body"></div>
+      <div class="quiz-bottom" id="quiz-nav"></div>
+    </div>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
