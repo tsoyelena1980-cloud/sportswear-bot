@@ -11,7 +11,7 @@
     "build": "tsc -p .",
     "start": "node dist/index.js",
     "typecheck": "tsc -p . --noEmit",
-    "test": "tsx scripts/test-payments.ts"
+    "test": "tsx scripts/test-payments.ts && tsx scripts/test-demo.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

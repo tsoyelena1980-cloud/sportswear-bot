@@ -1,6 +1,8 @@
 import { escapeHtml, formatTashkent } from "../domain/lead.js";
 import { formatSum, PROVIDER_TITLE, type Payment, type Provider } from "../domain/payment.js";
 import { stripeAmount } from "./stripe.js";
+import { isDemo, type DemoProvider } from "./demo.js";
+import { paidVia } from "./service.js";
 
 export type PageNotice = { kind: "error" | "info"; text: string };
 
@@ -21,6 +23,9 @@ const STYLE = `
 .pay .status.off { background: var(--graphite); }
 .pay .hint { color: var(--graphite); font-size: 15px; }
 .pay .hint code { font-family: var(--font-mono); white-space: nowrap; }
+.pay .demo-actions { display: grid; gap: 12px; margin: 0 0 var(--s-5); }
+.pay .demo-actions .btn { width: 100%; box-sizing: border-box; text-transform: none; letter-spacing: 0; }
+.pay .back { display: inline-block; margin-top: var(--s-2); }
 `;
 
 function layout(title: string, body: string): string {
@@ -69,7 +74,29 @@ function providerButton(provider: Provider, payment: Payment, path: string): str
   }
   if (provider === "payme") extra = "<small>Uzcard, Humo</small>";
   if (provider === "click") extra = "<small>Uzcard, Humo, кошелёк Click</small>";
+  if (isDemo(provider)) extra = `<small>Имитация: ${PROVIDER_TITLE[provider]} не открывается, деньги не списываются</small>`;
   return `<li><a class="btn" href="${path}/${provider}">Оплатить через ${PROVIDER_TITLE[provider]}${extra}</a></li>`;
+}
+
+/** Страница имитации Payme или Click: вместо оплаты картой выбираем результат, который пришлёт платёжная система. */
+export function demoPage(payment: Payment, provider: DemoProvider, pagePath: string, notice?: PageNotice): string {
+  const title = PROVIDER_TITLE[provider];
+  return layout(
+    `Имитация оплаты ${title} · счёт #${payment.id}`,
+    `<h1>Имитация оплаты ${escapeHtml(title)}</h1>
+    <p class="test">ДЕМО · ${escapeHtml(title)} не открывается, деньги не списываются</p>
+    ${noticeHtml(notice)}
+    <dl>
+      <dt>Счёт</dt><dd>#${payment.id}</dd>
+      <dt>Сумма</dt><dd class="sum">${formatSum(payment.amount)}</dd>
+    </dl>
+    <p>На этом шаге клиент платит в приложении ${escapeHtml(title)}. Здесь вместо этого можно выбрать, что ответит банк: сайт получит такие же запросы, какие прислал бы настоящий ${escapeHtml(title)}.</p>
+    <form class="demo-actions" method="post" action="${pagePath}/demo/${provider}">
+      <button class="btn" type="submit" name="outcome" value="pay">Оплата прошла</button>
+      <button class="btn secondary" type="submit" name="outcome" value="decline">Банк отклонил платёж</button>
+    </form>
+    <a class="back" href="${pagePath}">← Выбрать другой способ</a>`,
+  );
 }
 
 export function payPage(payment: Payment, path: string, providers: Provider[], notice?: PageNotice): string {
@@ -83,7 +110,8 @@ export function payPage(payment: Payment, path: string, providers: Provider[], n
   let main: string;
   if (payment.status === "paid") {
     const when = payment.paidAt ? formatTashkent(new Date(payment.paidAt)) : "";
-    const how = payment.provider ? ` через ${PROVIDER_TITLE[payment.provider]}` : "";
+    const via = paidVia(payment);
+    const how = via ? ` через ${via}` : "";
     main = `<p class="status" role="status">✓ Оплачено${escapeHtml(how)}${when ? `, ${when}` : ""}</p>
     <p>Спасибо! Менеджер свяжется с вами в Telegram, чтобы договориться о доставке.</p>`;
   } else if (payment.status === "cancelled") {
@@ -99,7 +127,7 @@ export function payPage(payment: Payment, path: string, providers: Provider[], n
       ${providers.map((p) => providerButton(p, payment, path)).join("\n      ")}
     </ul>
     ${stripeHint}
-    <p class="hint">Payme и Click в тестовом режиме принимают только тестовые карты из их песочниц.</p>`;
+    ${providers.some((p) => (p === "payme" || p === "click") && !isDemo(p)) ? `<p class="hint">Payme и Click в тестовом режиме принимают только тестовые карты из их песочниц.</p>` : ""}`;
   }
 
   return layout(

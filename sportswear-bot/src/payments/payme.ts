@@ -3,6 +3,7 @@ import { safeEqual } from "../domain/lead.js";
 import type { Store } from "../domain/store.js";
 import type { Payment, PaymeTx } from "../domain/payment.js";
 import { markPaid, markRefunded, type PaymentEvent } from "./service.js";
+import { paymeCreds } from "./demo.js";
 
 /**
  * Payme Merchant API (JSON-RPC): Payme сам вызывает наш адрес /api/pay/payme.
@@ -47,14 +48,15 @@ const E = {
 };
 
 export function paymeCheckoutUrl(payment: Payment, returnUrl: string): string {
-  const params = `m=${env.PAYME_MERCHANT_ID};ac.order_id=${payment.id};a=${payment.amount * 100};c=${returnUrl};l=ru`;
+  const params = `m=${paymeCreds()?.merchantId ?? ""};ac.order_id=${payment.id};a=${payment.amount * 100};c=${returnUrl};l=ru`;
   return `${env.PAYME_CHECKOUT_URL.replace(/\/$/, "")}/${Buffer.from(params).toString("base64")}`;
 }
 
 function authorized(header: string | undefined): boolean {
-  if (!env.PAYME_KEY || !header?.startsWith("Basic ")) return false;
+  const key = paymeCreds()?.key;
+  if (!key || !header?.startsWith("Basic ")) return false;
   const decoded = Buffer.from(header.slice(6), "base64").toString("utf8");
-  return safeEqual(decoded, `Paycom:${env.PAYME_KEY}`);
+  return safeEqual(decoded, `Paycom:${key}`);
 }
 
 function txView(tx: PaymeTx) {

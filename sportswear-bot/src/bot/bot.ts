@@ -11,8 +11,8 @@ import {
 } from "../domain/lead.js";
 import type { Store } from "../domain/store.js";
 import type { QuizConfig } from "../domain/quiz.js";
-import { formatSum, PROVIDER_TITLE, type Payment } from "../domain/payment.js";
-import { createInvoice, enabledProviders, payPageUrl } from "../payments/service.js";
+import { formatSum, type Payment } from "../domain/payment.js";
+import { createInvoice, enabledProviders, paidVia, payPageUrl, providerLabel } from "../payments/service.js";
 import { verifyManagerPayload } from "../admin/auth.js";
 import { homeKeyboard, onQuizCallback, onQuizMessage } from "./clientQuiz.js";
 
@@ -118,7 +118,7 @@ async function tellClient(bot: Bot, lead: Lead, text: string): Promise<boolean> 
 /** Сообщает менеджеру и клиенту об оплате или её отмене. Вызывается из обработчиков платёжных систем. */
 export async function notifyPayment(bot: Bot, deps: BotDeps, payment: Payment, event: "paid" | "cancelled"): Promise<void> {
   const { store } = deps;
-  const provider = payment.provider ? PROVIDER_TITLE[payment.provider] : "оплата";
+  const provider = paidVia(payment) ?? "оплата";
   let lead = await store.get(payment.leadId);
   if (event === "paid" && lead && lead.status !== "sale") {
     lead = await store.update(lead.id, (row) => {
@@ -187,7 +187,7 @@ export function createAdminActions(bot: Bot, deps: BotDeps) {
           `Счёт #${payment.id} по заявке #${lead.id}`,
           `Сумма: ${formatSum(payment.amount)}`,
           ...(payment.description ? [`За что: ${payment.description}`] : []),
-          `Способы: ${providers.map((p) => PROVIDER_TITLE[p]).join(", ")}.`,
+          `Способы: ${providers.map(providerLabel).join(", ")}.`,
           "",
           "🧪 Тестовый режим: настоящие деньги не списываются.",
           "Счета к оплате всегда под кнопкой «💳 Оплатить» внизу чата.",

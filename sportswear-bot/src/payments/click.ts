@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { env } from "../env.js";
 import { safeEqual } from "../domain/lead.js";
 import type { Store } from "../domain/store.js";
 import type { Payment } from "../domain/payment.js";
 import { markPaid, type PaymentEvent } from "./service.js";
+import { clickCreds } from "./demo.js";
 
 /**
  * Click SHOP API: Click вызывает два наших адреса —
@@ -14,8 +14,9 @@ import { markPaid, type PaymentEvent } from "./service.js";
 
 export function clickCheckoutUrl(payment: Payment, returnUrl: string): string {
   const url = new URL("https://my.click.uz/services/pay");
-  url.searchParams.set("service_id", String(env.CLICK_SERVICE_ID));
-  url.searchParams.set("merchant_id", String(env.CLICK_MERCHANT_ID));
+  const creds = clickCreds();
+  url.searchParams.set("service_id", String(creds?.serviceId ?? ""));
+  url.searchParams.set("merchant_id", String(creds?.merchantId ?? ""));
   url.searchParams.set("amount", String(payment.amount));
   url.searchParams.set("transaction_param", String(payment.id));
   url.searchParams.set("return_url", returnUrl);
@@ -53,8 +54,9 @@ export async function handleClick(
   const required = ["click_trans_id", "service_id", "merchant_trans_id", "amount", "action", "sign_time", "sign_string"];
   if (stage === "complete") required.push("merchant_prepare_id");
   if (required.some((key) => !p[key])) return fail(-8);
-  if (!env.CLICK_SECRET_KEY || String(env.CLICK_SERVICE_ID) !== p.service_id) return fail(-8);
-  if (!safeEqual(p.sign_string!.toLowerCase(), clickSign(p, env.CLICK_SECRET_KEY))) return fail(-1);
+  const creds = clickCreds();
+  if (!creds || String(creds.serviceId) !== p.service_id) return fail(-8);
+  if (!safeEqual(p.sign_string!.toLowerCase(), clickSign(p, creds.secret))) return fail(-1);
   if ((stage === "prepare" && p.action !== "0") || (stage === "complete" && p.action !== "1")) return fail(-3);
 
   const payment = /^\d{1,12}$/.test(p.merchant_trans_id!) ? await store.getPayment(Number(p.merchant_trans_id)) : undefined;
