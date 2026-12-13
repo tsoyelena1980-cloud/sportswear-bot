@@ -5,7 +5,7 @@ import { env } from "./env.js";
 import { loadQuiz, projectRoot } from "./domain/quiz.js";
 import { createStore } from "./domain/store.js";
 import { createKV } from "./storage/kv.js";
-import { BOT_COMMANDS, createBot, deliverLead, notifyPayment, type BotDeps } from "./bot/bot.js";
+import { BOT_COMMANDS, createAdminActions, createBot, deliverLead, notifyPayment, type BotDeps } from "./bot/bot.js";
 import { handleRequest } from "./server/http.js";
 
 const quiz = loadQuiz();
@@ -28,6 +28,7 @@ const deps: BotDeps = {
 
 let botUsername: string | null = null;
 const bot = createBot(deps);
+const admin = createAdminActions(bot, deps);
 
 let ready: Promise<void> | null = null;
 function ensureReady(): Promise<void> {
@@ -36,7 +37,7 @@ function ensureReady(): Promise<void> {
     await store.ready;
     const me = await bot.api.getMe();
     botUsername = me.username ?? null;
-    if (await store.firstTime("commands:v2")) await bot.api.setMyCommands(BOT_COMMANDS);
+    if (await store.firstTime("commands:v3")) await bot.api.setMyCommands(BOT_COMMANDS);
     if (process.env.VERCEL_ENV === "production") {
       const target = `${landingUrl}/api/telegram`;
       const version = createHash("sha256").update(`${target}|${env.TELEGRAM_WEBHOOK_SECRET}`).digest("hex").slice(0, 16);
@@ -73,5 +74,6 @@ export default async function vercelHandler(req: IncomingMessage, res: ServerRes
     publicUrl: () => landingUrl,
     onLead: (lead) => deliverLead(bot, deps, lead),
     onPaymentEvent: (payment, event) => notifyPayment(bot, deps, payment, event),
+    admin,
   });
 }

@@ -1,4 +1,4 @@
-import { InlineKeyboard, Keyboard, type Context } from "grammy";
+import { GrammyError, InlineKeyboard, Keyboard, type Context } from "grammy";
 import { env } from "../env.js";
 import { clientStatusText, normalizePhone, scoreLead, workStatus, type Lead } from "../domain/lead.js";
 import type { Store } from "../domain/store.js";
@@ -17,6 +17,7 @@ type QuizDeps = {
 export const PICK_LABEL = "Подобрать экипировку";
 export const SITE_LABEL = "Перейти на сайт";
 export const STATUS_LABEL = "Статус заявки";
+export const PAY_LABEL = "💳 Оплатить";
 
 type Audience = "self" | "gift" | "team" | "corp";
 type Field = "audience" | "sport" | "items" | "size" | "timing" | "budget" | "b_sport" | "b_items" | "quantity" | "sizes_known" | "deadline";
@@ -159,7 +160,7 @@ export function homeKeyboard(webAppUrl: string | null) {
   const kb = new Keyboard().text(PICK_LABEL).row();
   if (webAppUrl) kb.webApp(SITE_LABEL, webAppUrl);
   else kb.text(SITE_LABEL);
-  kb.row().text(STATUS_LABEL);
+  kb.row().text(STATUS_LABEL).text(PAY_LABEL);
   return kb.resized();
 }
 
@@ -251,9 +252,38 @@ async function statusReply(deps: QuizDeps, lead: Lead): Promise<string> {
   const lines = [`Заявка #${lead.id}`, `Статус: ${clientStatusText(lead.status)}`];
   const unpaid = (await deps.store.paymentsOfLead(lead.id)).filter((p) => p.status === "pending");
   for (const payment of unpaid) {
-    lines.push("", `Счёт #${payment.id} на ${formatSum(payment.amount)} ждёт оплаты:`, payPageUrl(deps.publicUrl(), payment));
+    lines.push(`Счёт #${payment.id} на ${formatSum(payment.amount)} ждёт оплаты.`);
   }
+  if (unpaid.length) lines.push("", `Нажмите «${PAY_LABEL}», чтобы оплатить.`);
   return lines.join("\n");
+}
+
+/** Кнопка «Оплатить»: неоплаченные счета клиента со ссылками на страницу оплаты. */
+async function payReply(ctx: Context, deps: QuizDeps, lead: Lead | undefined): Promise<void> {
+  const unpaid = lead ? (await deps.store.paymentsOfLead(lead.id)).filter((p) => p.status === "pending") : [];
+  if (!lead || !unpaid.length) {
+    await ctx.reply(
+      lead
+        ? `По заявке #${lead.id} нет счетов к оплате. Менеджер выставит счёт, когда подтвердит размеры и наличие, — он придёт сюда.`
+        : "Счетов пока нет. Сначала нажмите «Подобрать экипировку» или оставьте заявку на сайте.",
+    );
+    return;
+  }
+  const base = deps.publicUrl();
+  const lines = unpaid.map(
+    (p) => `Счёт #${p.id} — ${formatSum(p.amount)}${p.description ? ` (${p.description})` : ""}`,
+  );
+  const text = [`Счета к оплате по заявке #${lead.id}:`, ...lines, "", "🧪 Тестовый режим: настоящие деньги не списываются."].join("\n");
+  const kb = new InlineKeyboard();
+  for (const p of unpaid) kb.url(`Оплатить ${formatSum(p.amount)} · #${p.id}`, payPageUrl(base, p)).row();
+  try {
+    await ctx.reply(text, { reply_markup: kb });
+  } catch (err) {
+    // Telegram не принимает в кнопках адреса вроде http://127.0.0.1 — тогда даём ссылки текстом.
+    if (!(err instanceof GrammyError)) throw err;
+    const links = unpaid.map((p) => `#${p.id}: ${payPageUrl(base, p)}`);
+    await ctx.reply([text, "", ...links].join("\n"), { link_preview_options: { is_disabled: true } });
+  }
 }
 
 export async function onQuizMessage(ctx: Context, deps: QuizDeps): Promise<boolean> {
@@ -270,6 +300,13 @@ export async function onQuizMessage(ctx: Context, deps: QuizDeps): Promise<boole
     return true;
   }
   const session = await deps.store.getSession<Session>(chatId);
+  if (text === PAY_LABEL) {
+    const lead =
+      (await deps.store.bindClient(chatId, ctx.from?.username)) ??
+      (session?.leadId ? await deps.store.get(session.leadId) : undefined);
+    await payReply(ctx, deps, lead);
+    return true;
+  }
   if (text === STATUS_LABEL) {
     const lead =
       (await deps.store.bindClient(chatId, ctx.from?.username)) ??
@@ -278,7 +315,7 @@ export async function onQuizMessage(ctx: Context, deps: QuizDeps): Promise<boole
       await ctx.reply("Заявок пока нет. Нажмите «Подобрать экипировку».");
       return true;
     }
-    await ctx.reply(await statusReply(deps, lead), { link_preview_options: { is_disabled: true } });
+    await ctx.reply(await statusReply(deps, lead), { reply_markup: homeKeyboard(deps.webAppUrl) });
     return true;
   }
   if (!session) return false;
@@ -297,7 +334,9 @@ export async function onQuizMessage(ctx: Context, deps: QuizDeps): Promise<boole
   if (!lead) return true;
   const hours = workStatus();
   const when = hours.open ? "Менеджер напишет в течение 15 минут." : "Менеджер ответит в рабочее время: пн–сб, 9:00–18:00.";
-  await ctx.reply(`Спасибо! Телефон добавлен к заявке #${lead.id}.\n${when}\nПромокод: ${env.PROMO_CODE}`);
+  await ctx.reply(`Спасибо! Телефон добавлен к заявке #${lead.id}.\n${when}\nПромокод: ${env.PROMO_CODE}`, {
+    reply_markup: homeKeyboard(deps.webAppUrl),
+  });
   return true;
 }
 

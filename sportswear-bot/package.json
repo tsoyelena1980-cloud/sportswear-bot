@@ -10,8 +10,8 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p .",
     "start": "node dist/index.js",
-    "test:payments": "tsx scripts/test-payments.ts",
-    "typecheck": "tsc -p . --noEmit"
+    "typecheck": "tsc -p . --noEmit",
+    "test": "tsx scripts/test-payments.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

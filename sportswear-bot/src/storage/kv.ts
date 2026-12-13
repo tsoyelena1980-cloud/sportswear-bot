@@ -8,6 +8,8 @@ import path from "node:path";
  */
 export interface KV {
   get(key: string): Promise<string | null>;
+  /** Несколько ключей одним запросом. */
+  mget(keys: string[]): Promise<(string | null)[]>;
   /** Возвращает false, если nx=true и ключ уже есть. ex — срок жизни в секундах. */
   set(key: string, value: string, opts?: { nx?: boolean; ex?: number }): Promise<boolean>;
   del(key: string): Promise<void>;
@@ -53,6 +55,10 @@ class FileKV implements KV {
   async get(key: string): Promise<string | null> {
     const entry = this.live(key);
     return typeof entry?.v === "string" ? entry.v : null;
+  }
+
+  async mget(keys: string[]): Promise<(string | null)[]> {
+    return Promise.all(keys.map((key) => this.get(key)));
   }
 
   async set(key: string, value: string, opts: { nx?: boolean; ex?: number } = {}): Promise<boolean> {
@@ -121,6 +127,11 @@ class UpstashKV implements KV {
 
   async get(key: string): Promise<string | null> {
     return this.call<string | null>("GET", key);
+  }
+
+  async mget(keys: string[]): Promise<(string | null)[]> {
+    if (!keys.length) return [];
+    return this.call<(string | null)[]>("MGET", ...keys);
   }
 
   async set(key: string, value: string, opts: { nx?: boolean; ex?: number } = {}): Promise<boolean> {

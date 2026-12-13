@@ -16,11 +16,11 @@ const K = {
   byTg: (handle: string) => `tg:${handle}`,
   phone: (phone: string) => `phone:${phone}`,
   relay: (messageId: number) => `relay:${messageId}`,
-  invoicePrompt: (messageId: number) => `invprompt:${messageId}`,
   session: (chatId: number) => `quiz:${chatId}`,
   rate: (ip: string) => `rate:${ip}`,
   payment: (id: number) => `payment:${id}`,
   paymentsOfLead: (leadId: number) => `lead-payments:${leadId}`,
+  payments: "payments",
   paymeTx: (id: string) => `payme:${id}`,
   paymeTxList: "payme:list",
   clickTx: (id: string) => `click:${id}`,
@@ -68,10 +68,23 @@ export function createStore(kv: KV, opts: { managerOverride?: number; legacyFile
     return getJson<Lead>(K.lead(id));
   }
 
+  async function getMany<T>(keys: string[]): Promise<T[]> {
+    const raws = await kv.mget(keys);
+    const rows: T[] = [];
+    for (const raw of raws) {
+      if (!raw) continue;
+      try {
+        rows.push(JSON.parse(raw) as T);
+      } catch {
+        // повреждённую запись пропускаем
+      }
+    }
+    return rows;
+  }
+
   async function recentLeads(limit: number): Promise<Lead[]> {
     const ids = await kv.lrange(K.leads, -limit, -1);
-    const rows = await Promise.all(ids.map((id) => getLead(Number(id))));
-    return rows.filter((row): row is Lead => Boolean(row));
+    return getMany<Lead>(ids.map((id) => K.lead(Number(id))));
   }
 
   async function updateLead(id: number, patch: (lead: Lead) => void): Promise<Lead | undefined> {
@@ -126,10 +139,16 @@ export function createStore(kv: KV, opts: { managerOverride?: number; legacyFile
       const raw = await kv.get(K.manager);
       return raw ? Number(raw) : null;
     },
-    async claimManager(chatId: number): Promise<"ok" | "taken"> {
-      if (opts.managerOverride) return opts.managerOverride === chatId ? "ok" : "taken";
-      if (await kv.set(K.manager, String(chatId), { nx: true })) return "ok";
-      return Number(await kv.get(K.manager)) === chatId ? "ok" : "taken";
+    /** Менеджер задан переменной TELEGRAM_MANAGER_CHAT_ID и из админки не меняется. */
+    managerFixed: Boolean(opts.managerOverride),
+    /** Назначает чат для уведомлений о заявках (вызывается по ссылке из админки). */
+    async setManager(chatId: number): Promise<"ok" | "fixed"> {
+      if (opts.managerOverride) return opts.managerOverride === chatId ? "ok" : "fixed";
+      await kv.set(K.manager, String(chatId));
+      return "ok";
+    },
+    async clearManager(): Promise<void> {
+      await kv.del(K.manager);
     },
 
     // --- заявки ---
@@ -187,13 +206,6 @@ export function createStore(kv: KV, opts: { managerOverride?: number; legacyFile
       const raw = await kv.get(K.relay(messageId));
       return raw ? Number(raw) : undefined;
     },
-    async rememberInvoicePrompt(messageId: number, leadId: number): Promise<void> {
-      await kv.set(K.invoicePrompt(messageId), String(leadId), { ex: DAY });
-    },
-    async invoicePromptLead(messageId: number): Promise<number | undefined> {
-      const raw = await kv.get(K.invoicePrompt(messageId));
-      return raw ? Number(raw) : undefined;
-    },
 
     // --- квиз в боте (сессии живут час) ---
     getSession<T>(chatId: number): Promise<T | undefined> {
@@ -226,6 +238,12 @@ export function createStore(kv: KV, opts: { managerOverride?: number; legacyFile
     async createPayment(payment: Payment): Promise<void> {
       await setJson(K.payment(payment.id), payment);
       await kv.rpush(K.paymentsOfLead(payment.leadId), String(payment.id));
+      await kv.rpush(K.payments, String(payment.id));
+    },
+    /** Последние счета (для списка заказов в админке). */
+    async recentPayments(limit: number): Promise<Payment[]> {
+      const ids = await kv.lrange(K.payments, -limit, -1);
+      return getMany<Payment>(ids.map((id) => K.payment(Number(id))));
     },
     getPayment(id: number): Promise<Payment | undefined> {
       return getJson<Payment>(K.payment(id));
@@ -241,8 +259,7 @@ export function createStore(kv: KV, opts: { managerOverride?: number; legacyFile
     },
     async paymentsOfLead(leadId: number): Promise<Payment[]> {
       const ids = await kv.lrange(K.paymentsOfLead(leadId), 0, -1);
-      const rows = await Promise.all(ids.map((id) => getJson<Payment>(K.payment(Number(id)))));
-      return rows.filter((row): row is Payment => Boolean(row));
+      return getMany<Payment>(ids.map((id) => K.payment(Number(id))));
     },
 
     getPaymeTx(id: string): Promise<PaymeTx | undefined> {
@@ -254,8 +271,8 @@ export function createStore(kv: KV, opts: { managerOverride?: number; legacyFile
     },
     async paymeTxBetween(from: number, to: number): Promise<PaymeTx[]> {
       const ids = await kv.lrange(K.paymeTxList, -2000, -1);
-      const rows = await Promise.all(ids.map((id) => getJson<PaymeTx>(K.paymeTx(id))));
-      return rows.filter((tx): tx is PaymeTx => Boolean(tx) && tx!.createTime >= from && tx!.createTime <= to);
+      const rows = await getMany<PaymeTx>(ids.map((id) => K.paymeTx(id)));
+      return rows.filter((tx) => tx.createTime >= from && tx.createTime <= to);
     },
 
     getClickTx(id: string): Promise<ClickTx | undefined> {

@@ -4,7 +4,15 @@ import { env } from "./env.js";
 import { loadQuiz, projectRoot } from "./domain/quiz.js";
 import { createStore } from "./domain/store.js";
 import { createKV } from "./storage/kv.js";
-import { BOT_COMMANDS, createBot, deliverLead, notifyPayment, type BotDeps } from "./bot/bot.js";
+import {
+  BOT_COMMANDS,
+  createAdminActions,
+  createBot,
+  deliverLead,
+  notifyPayment,
+  type AdminActions,
+  type BotDeps,
+} from "./bot/bot.js";
 import { startHttp } from "./server/http.js";
 import { startTunnel, stopTunnel } from "./tunnel.js";
 import { enabledProviders } from "./payments/service.js";
@@ -37,7 +45,20 @@ const deps: BotDeps = {
   publicUrl: () => publicBase,
 };
 
+// Сайт запускается раньше бота (боту нужен адрес туннеля), поэтому действия админки берём «на лету».
+let adminActions: AdminActions | null = null;
+function actions(): AdminActions {
+  if (!adminActions) throw new Error("Бот ещё запускается, повторите через несколько секунд.");
+  return adminActions;
+}
+const admin: AdminActions = {
+  setStatus: (...args) => actions().setStatus(...args),
+  issueInvoice: (...args) => actions().issueInvoice(...args),
+  cancelPayment: (...args) => actions().cancelPayment(...args),
+};
+
 const server = await startHttp({
+  admin,
   quiz,
   store,
   botUsername: () => botUsername,
@@ -61,11 +82,13 @@ else {
 if (publicBase.startsWith("https://")) deps.webAppUrl = miniUrl(publicBase);
 
 bot = createBot(deps);
+adminActions = createAdminActions(bot, deps);
 const runningBot = bot;
 
 console.log(`Сайт: ${env.LANDING_URL}`);
 if (deps.webAppUrl) console.log(`Мини-приложение: ${deps.webAppUrl}`);
 console.log(`Проверка: ${env.LANDING_URL}/health`);
+console.log(env.ADMIN_PASSWORD ? `Админка: ${env.LANDING_URL}/admin` : "Админка выключена: задайте ADMIN_PASSWORD в .env.");
 console.log(`Хранилище: ${store.kind === "redis" ? "Upstash Redis" : "файл data/kv.json"}`);
 const providers = enabledProviders();
 if (providers.length) {
@@ -96,7 +119,7 @@ try {
     onStart: async (info) => {
       console.log(`Бот @${info.username} запущен.`);
       if (!(await store.getManager())) {
-        console.log("Напишите боту команду /manager в Telegram — в этот чат придут заявки с сайта.");
+        console.log("Уведомления о заявках не подключены: админка → «Подключить Telegram».");
       }
       console.log("Остановить: Ctrl+C");
     },

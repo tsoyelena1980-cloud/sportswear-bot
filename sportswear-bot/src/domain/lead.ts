@@ -173,7 +173,7 @@ const LABEL_TEXT: Record<ScoreLabel, string> = {
   cold: "❄️ Холодный лид",
 };
 
-const METHOD_TEXT = { telegram: "Telegram", whatsapp: "WhatsApp", call: "Звонок" };
+export const METHOD_TEXT: Record<"telegram" | "whatsapp" | "call", string> = { telegram: "Telegram", whatsapp: "WhatsApp", call: "Звонок" };
 
 export function leadMessage(quiz: QuizConfig, lead: Lead): string {
   const input = lead.input;
@@ -294,3 +294,60 @@ export function statusTitle(status: LeadStatus): string {
       return "🆕 Новая";
   }
 }
+
+/** Ответы квиза по полям — для карточки заказа в админке. */
+export function leadFields(quiz: QuizConfig, lead: Lead): { label: string; value: string }[] {
+  const input = lead.input;
+  const a = input.answers;
+  const rows: { label: string; value: string | undefined }[] = [];
+  if (input.audience === "self" || input.audience === "gift") {
+    const body = [a.height_cm ? `${a.height_cm} см` : "", a.weight_kg ? `${a.weight_kg} кг` : ""].filter(Boolean).join(" / ");
+    const size = [labelOf(quiz, "gender", a.gender), labelOf(quiz, "size", a.size)].filter(Boolean).join(" · ");
+    rows.push(
+      { label: "Спорт", value: labelsOf(quiz, "sport", a.sport) },
+      { label: "Нужно", value: labelsOf(quiz, "items", a.items) },
+      { label: "Размер", value: [size, body].filter(Boolean).join(" ") || undefined },
+      { label: "Сроки", value: labelOf(quiz, "timing", a.timing) },
+      { label: "Бюджет", value: labelOf(quiz, "budget", a.budget) },
+      { label: "Важно", value: labelOf(quiz, "priority", a.priority) },
+    );
+  } else {
+    let deadline = labelOf(quiz, "deadline", a.deadline);
+    if (a.deadline && /^\d{4}-\d{2}-\d{2}$/.test(a.deadline)) {
+      const [y, m, d] = a.deadline.split("-");
+      deadline = `${d}.${m}.${y}`;
+    }
+    rows.push(
+      { label: "Компания", value: input.contact.company },
+      { label: "Спорт", value: [labelOf(quiz, "b_sport", a.b_sport), a.b_sport_other].filter(Boolean).join(": ") || undefined },
+      { label: "Нужно", value: labelsOf(quiz, "b_items", a.b_items) },
+      { label: "Количество", value: labelOf(quiz, "quantity", a.quantity) },
+      { label: "Размеры", value: labelOf(quiz, "sizes_known", a.sizes_known) },
+      { label: "Дедлайн", value: deadline },
+    );
+  }
+  rows.push(
+    { label: "Товар", value: input.meta.product_ref },
+    { label: "Комментарий", value: input.contact.comment },
+    {
+      label: "Источник",
+      value: [input.meta.utm_source, input.meta.utm_medium, input.meta.utm_campaign].filter(Boolean).join(" / ") || undefined,
+    },
+    {
+      label: "Устройство",
+      value:
+        [input.meta.device, input.meta.quiz_duration_sec != null ? `квиз за ${input.meta.quiz_duration_sec} сек` : ""]
+          .filter(Boolean)
+          .join(" · ") || undefined,
+    },
+  );
+  return rows.filter((row): row is { label: string; value: string } => Boolean(row.value));
+}
+
+export const STATUS_TEXT: Record<LeadStatus, string> = {
+  new: "Новая",
+  work: "В работе",
+  sale: "Продажа",
+  refused: "Отказ",
+  spam: "Спам",
+};

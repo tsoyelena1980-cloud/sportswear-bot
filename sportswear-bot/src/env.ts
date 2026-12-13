@@ -25,6 +25,9 @@ const EnvSchema = z.object({
   /** Секрет, который Telegram присылает с каждым webhook. Если пусто — выводится из токена. */
   TELEGRAM_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().regex(/^[A-Za-z0-9_-]{16,256}$/).optional()),
 
+  /** Пароль входа в админку на сайте (/admin). Пусто — админка выключена. */
+  ADMIN_PASSWORD: z.preprocess(emptyToUndefined, z.string().min(10, "пароль админки — минимум 10 символов").optional()),
+
   // --- Оплата (только тестовый режим) ---
   STRIPE_SECRET_KEY: z.preprocess(
     emptyToUndefined,

@@ -9,6 +9,8 @@ import { normalizePhone, scoreLead, signLead, workStatus, type Lead } from "../d
 import type { Store } from "../domain/store.js";
 import { handlePaymentRoute } from "../payments/routes.js";
 import type { PaymentEvent } from "../payments/service.js";
+import { handleAdminRoute } from "../admin/routes.js";
+import type { AdminActions } from "../bot/bot.js";
 
 const webRoot = path.join(projectRoot, "web");
 
@@ -104,6 +106,7 @@ export type HttpDeps = {
   onLead: (lead: Lead) => Promise<void>;
   onPaymentEvent: PaymentEvent;
   publicUrl: () => string;
+  admin: AdminActions;
 };
 
 export async function handleRequest(req: IncomingMessage, res: ServerResponse, deps: HttpDeps): Promise<void> {
@@ -119,6 +122,20 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
           publicUrl: deps.publicUrl,
           onPaymentEvent: deps.onPaymentEvent,
           readBody: (r) => readBody(r, 64 * 1024),
+        })
+      ) {
+        return;
+      }
+      if (
+        await handleAdminRoute(req, res, url, {
+          store: deps.store,
+          quiz: deps.quiz,
+          actions: deps.admin,
+          botUsername: deps.botUsername,
+          publicUrl: deps.publicUrl,
+          readBody: (r) => readBody(r),
+          originAllowed: (r) => originAllowed(r.headers.origin, r.headers.host),
+          clientIp,
         })
       ) {
         return;
@@ -229,7 +246,8 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
         return;
       }
       if (req.method === "GET") {
-        const requested = (url.pathname === "/" ? "index.html" : url.pathname).replace(/^[/\\]+/, "");
+        const pathname = url.pathname === "/admin" ? "/admin.html" : url.pathname;
+        const requested = (pathname === "/" ? "index.html" : pathname).replace(/^[/\\]+/, "");
         const file = path.resolve(webRoot, requested);
         if (!file.startsWith(webRoot + path.sep) && file !== webRoot) {
           send(res, 403, { ok: false });

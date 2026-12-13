@@ -1,7 +1,7 @@
 /**
- * Проверка оплаты без настоящих платёжных систем: поднимает сайт на временных данных
- * и имитирует запросы Payme, Click и Stripe так, как их шлют сами провайдеры.
- * Запуск: npm run test:payments
+ * Проверка оплаты и админки без настоящих платёжных систем и Telegram: поднимает сайт
+ * на временных данных и имитирует запросы Payme, Click, Stripe и браузера администратора.
+ * Запуск: npm test
  */
 import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -22,6 +22,8 @@ Object.assign(process.env, {
   CLICK_SERVICE_ID: "111",
   CLICK_MERCHANT_ID: "222",
   CLICK_SECRET_KEY: "click-secret",
+  ADMIN_PASSWORD: "admin-test-password",
+  TELEGRAM_MANAGER_CHAT_ID: "",
   UPSTASH_REDIS_REST_URL: "",
   KV_REST_API_URL: "",
 });
@@ -32,12 +34,49 @@ const { loadQuiz } = await import("../src/domain/quiz.js");
 const { startHttp } = await import("../src/server/http.js");
 const { createInvoice, payPageUrl } = await import("../src/payments/service.js");
 const { clickSign } = await import("../src/payments/click.js");
+const { createBot, createAdminActions } = await import("../src/bot/bot.js");
+const { verifyManagerPayload, managerStartPayload } = await import("../src/admin/auth.js");
+const { PAY_LABEL } = await import("../src/bot/clientQuiz.js");
 
 const dir = mkdtempSync(path.join(tmpdir(), "sportswear-pay-"));
 const store = createStore(createKV(dir));
 const events: string[] = [];
 const base = `http://127.0.0.1:${PORT}`;
+// Бот с ненастоящим токеном: в тесте нет менеджера и клиентов в Telegram, поэтому запросов к Telegram не будет.
+const botDeps = { store, quiz: loadQuiz(), landingUrl: base, webAppUrl: null, publicUrl: () => base };
+const bot = createBot(botDeps);
+const admin = createAdminActions(bot, botDeps);
+
+// Вместо Telegram — запись того, что бот отправил.
+type Sent = { method: string; payload: Record<string, any> };
+const sent: Sent[] = [];
+let messageId = 100;
+bot.api.config.use(async (_prev, method, payload) => {
+  sent.push({ method, payload: payload as Record<string, any> });
+  const p = payload as Record<string, any>;
+  const result: unknown =
+    method === "getMe"
+      ? { id: 1, is_bot: true, first_name: "Test", username: "test_bot", can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false }
+      : method === "sendMessage"
+        ? { message_id: ++messageId, date: 0, chat: { id: p.chat_id, type: "private" }, text: p.text }
+        : method === "copyMessage"
+          ? { message_id: ++messageId }
+          : true;
+  return { ok: true, result } as any;
+});
+await bot.init();
+let updateId = 1;
+async function tgMessage(chatId: number, text: string) {
+  sent.length = 0;
+  const entities = text.startsWith("/") ? [{ type: "bot_command" as const, offset: 0, length: text.split(" ")[0]!.length }] : undefined;
+  await bot.handleUpdate({
+    update_id: updateId++,
+    message: { message_id: updateId, date: 0, chat: { id: chatId, type: "private", first_name: "Клиент" }, from: { id: chatId, is_bot: false, first_name: "Клиент" }, text, entities },
+  } as any);
+  return sent.filter((s) => s.method === "sendMessage");
+}
 const server = await startHttp({
+  admin,
   quiz: loadQuiz(),
   store,
   botUsername: () => "test_bot",
@@ -273,6 +312,166 @@ try {
   await check("оплаченная страница показывает «Оплачено»", async () => {
     const html = await (await fetch(payPageUrl(base, p4))).text();
     assert.match(html, /Оплачено через Stripe/);
+  });
+
+  console.log("Админка");
+  const adminPost = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(`${base}/api/admin/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: base, ...headers },
+      body: JSON.stringify(body),
+    });
+  await check("без входа данные заказов закрыты", async () => {
+    const session = (await (await fetch(`${base}/api/admin/session`)).json()) as { enabled: boolean; authed: boolean };
+    assert.deepEqual(session, { enabled: true, authed: false });
+    assert.equal((await fetch(`${base}/api/admin/overview`)).status, 401);
+  });
+  await check("неверный пароль — 401", async () => {
+    assert.equal((await adminPost("login", { password: "wrong-password" })).status, 401);
+  });
+  await check("вход с чужого сайта или не JSON — 403", async () => {
+    assert.equal((await adminPost("login", { password: "admin-test-password" }, { Origin: "https://evil.example" })).status, 403);
+    const form = await fetch(`${base}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: base },
+      body: "password=admin-test-password",
+    });
+    assert.equal(form.status, 403);
+  });
+  await check("подбор пароля ограничен: шестая попытка за 10 минут — 429", async () => {
+    let last = 0;
+    for (let i = 0; i < 6; i++) last = (await adminPost("login", { password: "x" }, { "X-Forwarded-For": "10.0.0.9" })).status;
+    assert.equal(last, 429);
+  });
+  let cookie = "";
+  await check("верный пароль даёт защищённую cookie", async () => {
+    const res = await adminPost("login", { password: "admin-test-password" });
+    assert.equal(res.status, 200);
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Strict/);
+    assert.match(setCookie, /Path=\/api\/admin/);
+    cookie = setCookie.split(";")[0] ?? "";
+  });
+  const authed = { Cookie: () => cookie };
+  await check("поддельная cookie не пускает", async () => {
+    const res = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: "adm=9999999999.forged" } });
+    assert.equal(res.status, 401);
+  });
+  const lead = await newInvoice(250000);
+  await check("список заказов и сводка", async () => {
+    const res = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: authed.Cookie() } });
+    const data = (await res.json()) as { leads: { id: number; payments: unknown[] }[]; stats: { awaitingPayment: number } };
+    assert.equal(res.status, 200);
+    const row = data.leads.find((l) => l.id === lead.leadId);
+    assert.ok(row);
+    assert.equal(row.payments.length, 1);
+    assert.ok(data.stats.awaitingPayment >= 1);
+    assert.equal(data.leads[0]?.id, lead.leadId, "новые заказы сверху");
+  });
+  await check("карточка заказа", async () => {
+    const res = await fetch(`${base}/api/admin/leads/${lead.leadId}`, { headers: { Cookie: authed.Cookie() } });
+    const data = (await res.json()) as { name: string; paymentsFull: { url: string }[] };
+    assert.equal(data.name, "Тест");
+    assert.match(data.paymentsFull[0]?.url ?? "", /\/api\/pay\/\d+\//);
+  });
+  await check("смена статуса пишется в историю", async () => {
+    const res = await adminPost(`leads/${lead.leadId}/status`, { status: "work" }, { Cookie: authed.Cookie() });
+    assert.equal(res.status, 200);
+    const stored = await store.get(lead.leadId);
+    assert.equal(stored?.status, "work");
+    assert.equal(stored?.statusLog.at(-1)?.by, "админка");
+    assert.equal((await adminPost(`leads/${lead.leadId}/status`, { status: "boss" }, { Cookie: authed.Cookie() })).status, 422);
+  });
+  let newPaymentId = 0;
+  await check("выставление счёта: проверка суммы и создание", async () => {
+    assert.equal((await adminPost(`leads/${lead.leadId}/invoice`, { amount: "12" }, { Cookie: authed.Cookie() })).status, 422);
+    const res = await adminPost(`leads/${lead.leadId}/invoice`, { amount: "450 000", description: "Костюм" }, { Cookie: authed.Cookie() });
+    const data = (await res.json()) as { payment: { id: number; amount: number; status: string }; sentToClient: boolean };
+    assert.equal(res.status, 200);
+    assert.equal(data.payment.amount, 450000);
+    assert.equal(data.payment.status, "pending");
+    assert.equal(data.sentToClient, false);
+    newPaymentId = data.payment.id;
+  });
+  await check("отмена счёта: один раз, оплаченный не отменяется", async () => {
+    assert.equal((await adminPost(`payments/${newPaymentId}/cancel`, {}, { Cookie: authed.Cookie() })).status, 200);
+    assert.equal((await store.getPayment(newPaymentId))?.status, "cancelled");
+    assert.equal((await adminPost(`payments/${newPaymentId}/cancel`, {}, { Cookie: authed.Cookie() })).status, 409);
+    assert.equal((await adminPost(`payments/${p4.id}/cancel`, {}, { Cookie: authed.Cookie() })).status, 409);
+  });
+  await check("отменённый счёт не принимает оплату Payme", async () => {
+    const r = await payme("CheckPerformTransaction", { amount: 45000000, account: { order_id: String(newPaymentId) } });
+    assert.equal(r.error?.code, -31053);
+  });
+  await check("ссылка для подключения Telegram подписана и проверяется ботом", async () => {
+    const res = await adminPost("telegram/link", {}, { Cookie: authed.Cookie() });
+    const { url } = (await res.json()) as { url: string };
+    const payload = new URL(url).searchParams.get("start") ?? "";
+    assert.ok(url.startsWith("https://t.me/test_bot?start=mgr_"));
+    assert.ok(payload.length <= 64, "Telegram принимает start до 64 символов");
+    assert.ok(verifyManagerPayload(payload));
+    assert.ok(!verifyManagerPayload(payload.slice(0, -1) + (payload.endsWith("A") ? "B" : "A")));
+  });
+  await check("страница /admin открывается", async () => {
+    const res = await fetch(`${base}/admin`);
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /admin\.js/);
+  });
+  await check("выход сбрасывает cookie", async () => {
+    const res = await adminPost("logout", {}, { Cookie: authed.Cookie() });
+    assert.match(res.headers.get("set-cookie") ?? "", /Max-Age=0/);
+  });
+
+  console.log("Бот");
+  await check("кнопка «Оплатить» есть в клавиатуре клиента", async () => {
+    const [reply] = await tgMessage(700, "/start");
+    const rows = reply?.payload.reply_markup?.keyboard as { text: string }[][];
+    assert.ok(rows.flat().some((b) => b.text === PAY_LABEL));
+    assert.ok(!rows.flat().some((b) => /менеджер|счёт/i.test(b.text)), "админских кнопок нет");
+  });
+  await check("«Оплатить» без заявки — подсказка", async () => {
+    const [reply] = await tgMessage(701, PAY_LABEL);
+    assert.match(reply?.payload.text ?? "", /Счетов пока нет/);
+  });
+  const payLead = await newInvoice(330000);
+  await store.update(payLead.leadId, (row) => {
+    row.clientChatId = 702;
+  });
+  await check("«Оплатить» показывает неоплаченный счёт с кнопкой на страницу оплаты", async () => {
+    const [reply] = await tgMessage(702, PAY_LABEL);
+    assert.match(reply?.payload.text ?? "", new RegExp(`Счёт #${payLead.id} — 330 000 сум`));
+    const button = reply?.payload.reply_markup?.inline_keyboard?.[0]?.[0];
+    assert.equal(button?.url, payPageUrl(base, payLead));
+  });
+  await check("оплаченный счёт из «Оплатить» пропадает", async () => {
+    await store.updatePayment(payLead.id, (row) => {
+      row.status = "paid";
+    });
+    const [reply] = await tgMessage(702, PAY_LABEL);
+    assert.match(reply?.payload.text ?? "", /нет счетов к оплате/);
+  });
+  await check("старые админ-команды бота больше не работают", async () => {
+    const replies = await tgMessage(703, "/invoice 1001 450000");
+    assert.ok(!replies.some((r) => /Счёт #/.test(r.payload.text)));
+    assert.equal(await store.getManager(), null);
+  });
+  await check("ссылка из админки подключает чат уведомлений", async () => {
+    const [reply] = await tgMessage(704, `/start ${managerStartPayload()}`);
+    assert.match(reply?.payload.text ?? "", /уведомления о новых заявках/);
+    assert.equal(await store.getManager(), 704);
+    const [bad] = await tgMessage(705, "/start mgr_zzzzzz_AAAAAAAAAAAAAAAA");
+    assert.match(bad?.payload.text ?? "", /устарела/);
+    assert.equal(await store.getManager(), 704);
+  });
+  await check("уведомление менеджеру — без кнопок", async () => {
+    sent.length = 0;
+    const lead = await store.get(payLead.leadId);
+    await admin.setStatus(payLead.leadId, "refused");
+    const card = sent.find((s) => s.method === "sendMessage" && s.payload.chat_id === 704);
+    assert.ok(card, "карточка ушла менеджеру");
+    assert.equal(card.payload.reply_markup, undefined);
+    assert.ok(lead);
   });
 
   console.log(`\nГотово, пройдено проверок: ${passed}.`);

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#F1EEE6">
+  <title>Админка — Спортодежда</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Sans+Extra+Condensed:wght@700;800&family=Golos+Text:wght@400;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body class="adm">
+  <header class="adm-top">
+    <div class="wrap adm-top-row">
+      <a class="adm-brand" href="/">Спортодежда</a>
+      <span class="adm-tag">Админка</span>
+      <button class="text-btn adm-logout" type="button" id="logout" hidden>Выйти</button>
+    </div>
+  </header>
+
+  <main class="wrap adm-main">
+    <p class="adm-toast" id="toast" role="status" aria-live="polite"></p>
+
+    <section id="view-loading">
+      <p role="status">Загружаю…</p>
+    </section>
+
+    <section id="view-off" hidden>
+      <h1>Админка выключена</h1>
+      <p>Чтобы включить вход, задайте пароль в переменной <code>ADMIN_PASSWORD</code> (минимум 10 символов):
+        локально — в файле <code>.env</code>, на Vercel — в Settings → Environment Variables. Затем перезапустите бота или сделайте новый деплой.</p>
+    </section>
+
+    <section id="view-login" hidden>
+      <h1>Вход для администратора</h1>
+      <form id="login-form" class="adm-card adm-login" novalidate>
+        <label for="password">Пароль</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <p class="adm-error" id="login-error" role="alert"></p>
+        <button class="btn" type="submit">Войти</button>
+      </form>
+    </section>
+
+    <section id="view-list" hidden aria-labelledby="list-title">
+      <div class="adm-head">
+        <h1 id="list-title">Заказы</h1>
+        <button class="btn secondary adm-small" type="button" id="refresh">Обновить</button>
+      </div>
+
+      <ul class="adm-stats" id="stats" aria-label="Сводка"></ul>
+
+      <div class="adm-card adm-tg" id="tg-card"></div>
+
+      <div class="adm-toolbar">
+        <div class="adm-search">
+          <label for="search">Поиск</label>
+          <input id="search" type="search" placeholder="Имя, телефон или № заказа" autocomplete="off">
+        </div>
+        <div class="adm-filter" role="group" aria-label="Статус заказа" id="filter"></div>
+      </div>
+
+      <div id="list-body"></div>
+    </section>
+
+    <section id="view-lead" hidden aria-labelledby="lead-title">
+      <a class="adm-back" href="#">← Все заказы</a>
+      <div id="lead-body"></div>
+    </section>
+  </main>
+</body>
+</html>
