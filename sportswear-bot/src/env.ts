@@ -49,6 +49,12 @@ const EnvSchema = z.object({
   CLICK_SERVICE_ID: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
   CLICK_MERCHANT_ID: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
   CLICK_SECRET_KEY: z.preprocess(emptyToUndefined, z.string().min(4).optional()),
+
+  /**
+   * Имитация Payme и Click: 1 — для систем без ключей вместо их страниц открывается демо-страница,
+   * а платёж проходит через те же обработчики, что и с настоящей кассой. Деньги не списываются.
+   */
+  DEMO_PAYMENTS: z.preprocess(emptyToUndefined, z.enum(["0", "1"]).default("0")).transform((v) => v === "1"),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

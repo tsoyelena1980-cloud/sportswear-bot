@@ -1,7 +1,8 @@
 import { env } from "../env.js";
 import { signPayment, type Lead } from "../domain/lead.js";
 import type { Store } from "../domain/store.js";
-import type { Payment, Provider } from "../domain/payment.js";
+import { PROVIDER_TITLE, type Payment, type Provider } from "../domain/payment.js";
+import { clickCreds, isDemo, isDemoRef, paymeCreds } from "./demo.js";
 
 export type PaymentEvent = (payment: Payment, event: "paid" | "cancelled") => Promise<void>;
 
@@ -9,9 +10,21 @@ export type PaymentEvent = (payment: Payment, event: "paid" | "cancelled") => Pr
 export function enabledProviders(): Provider[] {
   const list: Provider[] = [];
   if (env.STRIPE_SECRET_KEY) list.push("stripe");
-  if (env.PAYME_MERCHANT_ID && env.PAYME_KEY) list.push("payme");
-  if (env.CLICK_SERVICE_ID && env.CLICK_MERCHANT_ID && env.CLICK_SECRET_KEY) list.push("click");
+  if (paymeCreds()) list.push("payme");
+  if (clickCreds()) list.push("click");
   return list;
+}
+
+/** Название способа оплаты для людей; у имитации — с пометкой. */
+export function providerLabel(provider: Provider): string {
+  return isDemo(provider) ? `${PROVIDER_TITLE[provider]} (имитация)` : PROVIDER_TITLE[provider];
+}
+
+/** Чем оплачен счёт: «Payme», «Click (имитация)» и т. п. */
+export function paidVia(payment: Pick<Payment, "provider" | "providerRef">): string | null {
+  if (!payment.provider) return null;
+  const title = PROVIDER_TITLE[payment.provider];
+  return isDemoRef(payment.providerRef) ? `${title} (имитация)` : title;
 }
 
 export function payPath(payment: Pick<Payment, "id">): string {

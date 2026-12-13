@@ -9,8 +9,8 @@ import {
 } from "../domain/lead.js";
 import type { Store } from "../domain/store.js";
 import type { QuizConfig } from "../domain/quiz.js";
-import { parseSum, PROVIDER_TITLE, type Payment } from "../domain/payment.js";
-import { enabledProviders, payPageUrl } from "../payments/service.js";
+import { parseSum, type Payment } from "../domain/payment.js";
+import { enabledProviders, paidVia, payPageUrl, providerLabel } from "../payments/service.js";
 import type { AdminActions } from "../bot/bot.js";
 import {
   adminEnabled,
@@ -54,7 +54,7 @@ function paymentView(payment: Payment, base: string) {
     status: payment.status,
     createdAt: payment.createdAt,
     paidAt: payment.paidAt ?? null,
-    provider: payment.provider ? PROVIDER_TITLE[payment.provider] : null,
+    provider: paidVia(payment),
     url: payPageUrl(base, payment),
   };
 }
@@ -153,7 +153,7 @@ export async function handleAdminRoute(req: IncomingMessage, res: ServerResponse
         awaitingPayment: payments.filter((p) => p.status === "pending").length,
       },
       telegram: { connected: Boolean(manager), fixed: store.managerFixed, botUsername: deps.botUsername() },
-      providers: enabledProviders().map((p) => PROVIDER_TITLE[p]),
+      providers: enabledProviders().map(providerLabel),
     });
     return true;
   }

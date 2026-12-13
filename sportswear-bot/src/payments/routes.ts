@@ -4,10 +4,11 @@ import { verifyPaymentSig } from "../domain/lead.js";
 import type { Store } from "../domain/store.js";
 import type { Provider } from "../domain/payment.js";
 import { enabledProviders, markPaid, payPageUrl, type PaymentEvent } from "./service.js";
+import { isDemo, runDemo, type DemoOutcome, type DemoProvider } from "./demo.js";
 import { createCheckout, getCheckout, verifyStripeSignature } from "./stripe.js";
 import { handlePayme, paymeCheckoutUrl } from "./payme.js";
-import { clickCheckoutUrl, handleClick } from "./click.js";
-import { notFoundPage, payPage, type PageNotice } from "./page.js";
+import { clickCheckoutUrl, clickSign, handleClick } from "./click.js";
+import { demoPage, notFoundPage, payPage, type PageNotice } from "./page.js";
 
 export type PaymentDeps = {
   store: Store;
@@ -96,6 +97,49 @@ export async function handlePaymentRoute(
     return true;
   }
 
+  // --- имитация Payme и Click: /api/pay/<номер>/<подпись>/demo/<payme|click> ---
+  const demo = /^\/api\/pay\/(\d{1,12})\/([A-Za-z0-9_-]{12})\/demo\/(payme|click)$/.exec(path);
+  if (demo) {
+    const demoId = Number(demo[1]);
+    const provider = demo[3] as DemoProvider;
+    const demoPayment = verifyPaymentSig(demoId, demo[2] ?? "", env.DEEPLINK_SECRET) ? await store.getPayment(demoId) : undefined;
+    if (!demoPayment || !isDemo(provider) || (req.method !== "GET" && req.method !== "POST")) {
+      html(res, 404, notFoundPage());
+      return true;
+    }
+    const base = path.replace(/\/demo\/(payme|click)$/, "");
+    if (demoPayment.status !== "pending") {
+      redirect(res, base);
+      return true;
+    }
+    if (req.method === "GET") {
+      html(res, 200, demoPage(demoPayment, provider, base));
+      return true;
+    }
+    // Форму можно отправить только со страницы самого сайта.
+    const origin = req.headers.origin;
+    if (origin && origin !== "null" && new URL(origin).host !== req.headers.host) {
+      html(res, 403, demoPage(demoPayment, provider, base, { kind: "error", text: "Запрос пришёл с чужого сайта." }));
+      return true;
+    }
+    const outcome = new URLSearchParams(await deps.readBody(req)).get("outcome");
+    if (outcome !== "pay" && outcome !== "decline") {
+      html(res, 400, demoPage(demoPayment, provider, base, { kind: "error", text: "Выберите результат оплаты." }));
+      return true;
+    }
+    const result = await runDemo(provider, outcome as DemoOutcome, demoPayment, store, deps.onPaymentEvent, {
+      payme: handlePayme,
+      click: handleClick,
+      clickSign,
+    });
+    if (!result.ok) {
+      html(res, 409, demoPage(demoPayment, provider, base, { kind: "error", text: `Платёжная система ответила ошибкой: ${result.error}` }));
+      return true;
+    }
+    redirect(res, outcome === "pay" ? `${base}/done` : `${base}?result=declined`);
+    return true;
+  }
+
   // --- страницы для клиента: /api/pay/<номер>/<подпись>[/stripe|payme|click|done] ---
   const page = /^\/api\/pay\/(\d{1,12})\/([A-Za-z0-9_-]{12})(?:\/(stripe|payme|click|done))?$/.exec(path);
   if (req.method !== "GET" || !page) {
@@ -152,6 +196,8 @@ export async function handlePaymentRoute(
         });
         if (!session.url) throw new Error("Stripe не вернул ссылку");
         redirect(res, session.url);
+      } else if (isDemo(provider)) {
+        redirect(res, `${pagePath}/demo/${provider}`);
       } else if (provider === "payme") {
         redirect(res, paymeCheckoutUrl(payment, doneUrl));
       } else {
@@ -164,6 +210,10 @@ export async function handlePaymentRoute(
     return true;
   }
 
-  html(res, 200, payPage(payment, pagePath, providers));
+  const declined: PageNotice | undefined =
+    url.searchParams.get("result") === "declined" && payment.status === "pending"
+      ? { kind: "error", text: "Банк отклонил платёж (имитация). Деньги не списаны — попробуйте ещё раз или выберите другой способ." }
+      : undefined;
+  html(res, 200, payPage(payment, pagePath, providers, declined));
   return true;
 }
