@@ -1,8 +1,6 @@
-import { createHmac } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
-import path from "node:path";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { LeadInput, QuizConfig } from "./quiz.js";
-import { labelOf, labelsOf, projectRoot } from "./quiz.js";
+import { labelOf, labelsOf } from "./quiz.js";
 
 export type LeadStatus = "new" | "work" | "sale" | "refused" | "spam";
 export type ScoreLabel = "hot" | "warm" | "cold";
@@ -24,53 +22,6 @@ export type Lead = {
   clientNotified: boolean;
 };
 
-type State = {
-  counter: number;
-  managerChatId: number | null;
-  leads: Lead[];
-  relay: Record<string, number>;
-};
-
-const dataDir = process.env.VERCEL ? path.join("/tmp", "sportswear-bot") : path.join(projectRoot, "data");
-const statePath = path.join(dataDir, "state.json");
-
-function emptyState(): State {
-  return { counter: 1000, managerChatId: null, leads: [], relay: {} };
-}
-
-function loadState(): State {
-  try {
-    if (!existsSync(statePath)) return emptyState();
-    const parsed = JSON.parse(readFileSync(statePath, "utf8")) as State;
-    return {
-      counter: parsed.counter ?? 1000,
-      managerChatId: parsed.managerChatId ?? null,
-      leads: parsed.leads ?? [],
-      relay: parsed.relay ?? {},
-    };
-  } catch {
-    return emptyState();
-  }
-}
-
-function saveState(state: State): void {
-  mkdirSync(dataDir, { recursive: true });
-  const tmp = statePath + ".tmp";
-  writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
-  renameSync(tmp, statePath);
-}
-
-let chain: Promise<unknown> = Promise.resolve();
-
-function lock<T>(fn: () => T | Promise<T>): Promise<T> {
-  const run = chain.then(fn, fn);
-  chain = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
-}
-
 export function normalizePhone(raw: string): string | null {
   const digits = raw.replace(/\D/g, "");
   if (digits.startsWith("998") && digits.length === 12) return `+${digits}`;
@@ -80,6 +31,7 @@ export function normalizePhone(raw: string): string | null {
 }
 
 export function formatPhone(e164: string): string {
+  if (!e164) return "не указан";
   if (e164.startsWith("+998") && e164.length === 13) {
     const d = e164.slice(4);
     return `+998 ${d.slice(0, 2)} ${d.slice(2, 5)}-${d.slice(5, 7)}-${d.slice(7)}`;
@@ -166,7 +118,23 @@ export function signLead(id: number, secret: string): string {
 }
 
 export function verifyLeadSig(id: number, sig: string, secret: string): boolean {
-  return sig === signLead(id, secret);
+  return safeEqual(sig, signLead(id, secret));
+}
+
+/** Подпись ссылки на оплату: без неё чужой счёт по номеру не открыть. */
+export function signPayment(id: number, secret: string): string {
+  return createHmac("sha256", secret).update(`pay:${id}`).digest("base64url").slice(0, 12);
+}
+
+export function verifyPaymentSig(id: number, sig: string, secret: string): boolean {
+  return safeEqual(sig, signPayment(id, secret));
+}
+
+/** Сравнение строк за одинаковое время, чтобы подпись нельзя было подобрать по задержке ответа. */
+export function safeEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 function daysUntil(isoDate: string, now: Date): number | null {
@@ -205,7 +173,7 @@ const LABEL_TEXT: Record<ScoreLabel, string> = {
   cold: "❄️ Холодный лид",
 };
 
-const METHOD_TEXT = { telegram: "Telegram", whatsapp: "WhatsApp", call: "Звонок" };
+export const METHOD_TEXT: Record<"telegram" | "whatsapp" | "call", string> = { telegram: "Telegram", whatsapp: "WhatsApp", call: "Звонок" };
 
 export function leadMessage(quiz: QuizConfig, lead: Lead): string {
   const input = lead.input;
@@ -327,107 +295,59 @@ export function statusTitle(status: LeadStatus): string {
   }
 }
 
-export function createStore(initialManager: number | undefined) {
-  let state = loadState();
-  if (initialManager && state.managerChatId !== initialManager) {
-    state.managerChatId = initialManager;
-    saveState(state);
+/** Ответы квиза по полям — для карточки заказа в админке. */
+export function leadFields(quiz: QuizConfig, lead: Lead): { label: string; value: string }[] {
+  const input = lead.input;
+  const a = input.answers;
+  const rows: { label: string; value: string | undefined }[] = [];
+  if (input.audience === "self" || input.audience === "gift") {
+    const body = [a.height_cm ? `${a.height_cm} см` : "", a.weight_kg ? `${a.weight_kg} кг` : ""].filter(Boolean).join(" / ");
+    const size = [labelOf(quiz, "gender", a.gender), labelOf(quiz, "size", a.size)].filter(Boolean).join(" · ");
+    rows.push(
+      { label: "Спорт", value: labelsOf(quiz, "sport", a.sport) },
+      { label: "Нужно", value: labelsOf(quiz, "items", a.items) },
+      { label: "Размер", value: [size, body].filter(Boolean).join(" ") || undefined },
+      { label: "Сроки", value: labelOf(quiz, "timing", a.timing) },
+      { label: "Бюджет", value: labelOf(quiz, "budget", a.budget) },
+      { label: "Важно", value: labelOf(quiz, "priority", a.priority) },
+    );
+  } else {
+    let deadline = labelOf(quiz, "deadline", a.deadline);
+    if (a.deadline && /^\d{4}-\d{2}-\d{2}$/.test(a.deadline)) {
+      const [y, m, d] = a.deadline.split("-");
+      deadline = `${d}.${m}.${y}`;
+    }
+    rows.push(
+      { label: "Компания", value: input.contact.company },
+      { label: "Спорт", value: [labelOf(quiz, "b_sport", a.b_sport), a.b_sport_other].filter(Boolean).join(": ") || undefined },
+      { label: "Нужно", value: labelsOf(quiz, "b_items", a.b_items) },
+      { label: "Количество", value: labelOf(quiz, "quantity", a.quantity) },
+      { label: "Размеры", value: labelOf(quiz, "sizes_known", a.sizes_known) },
+      { label: "Дедлайн", value: deadline },
+    );
   }
-
-  return {
-    getManager(): number | null {
-      return state.managerChatId;
+  rows.push(
+    { label: "Товар", value: input.meta.product_ref },
+    { label: "Комментарий", value: input.contact.comment },
+    {
+      label: "Источник",
+      value: [input.meta.utm_source, input.meta.utm_medium, input.meta.utm_campaign].filter(Boolean).join(" / ") || undefined,
     },
-    async claimManager(chatId: number): Promise<"ok" | "taken"> {
-      return lock(() => {
-        state = loadState();
-        if (state.managerChatId && state.managerChatId !== chatId) return "taken" as const;
-        state.managerChatId = chatId;
-        saveState(state);
-        return "ok" as const;
-      });
+    {
+      label: "Устройство",
+      value:
+        [input.meta.device, input.meta.quiz_duration_sec != null ? `квиз за ${input.meta.quiz_duration_sec} сек` : ""]
+          .filter(Boolean)
+          .join(" · ") || undefined,
     },
-    async create(lead: Lead): Promise<void> {
-      await lock(() => {
-        state = loadState();
-        state.counter = Math.max(state.counter, lead.id);
-        state.leads.push(lead);
-        saveState(state);
-      });
-    },
-    async nextId(): Promise<number> {
-      return lock(() => {
-        state = loadState();
-        state.counter += 1;
-        saveState(state);
-        return state.counter;
-      });
-    },
-    recentDuplicate(phone: string, now = Date.now()): boolean {
-      state = loadState();
-      return state.leads.some(
-        (lead) => lead.phoneE164 === phone && now - new Date(lead.createdAt).getTime() < 5 * 60 * 1000,
-      );
-    },
-    get(id: number): Lead | undefined {
-      state = loadState();
-      return state.leads.find((lead) => lead.id === id);
-    },
-    async update(id: number, patch: (lead: Lead) => void): Promise<Lead | undefined> {
-      return lock(() => {
-        state = loadState();
-        const lead = state.leads.find((item) => item.id === id);
-        if (!lead) return undefined;
-        patch(lead);
-        saveState(state);
-        return lead;
-      });
-    },
-    findByClient(chatId: number): Lead | undefined {
-      state = loadState();
-      return [...state.leads].reverse().find((lead) => lead.clientChatId === chatId);
-    },
-    async bindClient(chatId: number, username?: string): Promise<Lead | undefined> {
-      return lock(() => {
-        state = loadState();
-        const own = [...state.leads].reverse().find((lead) => lead.clientChatId === chatId);
-        if (own) return own;
-        const handle = username?.replace(/^@/, "").toLowerCase();
-        if (!handle) return undefined;
-        const lead = [...state.leads].reverse().find((item) => {
-          const tg = (item.input.contact.tg_username || "").replace(/^@/, "").toLowerCase();
-          return tg === handle;
-        });
-        if (!lead) return undefined;
-        lead.clientChatId = chatId;
-        saveState(state);
-        return lead;
-      });
-    },
-    async rememberRelay(messageId: number, clientChatId: number): Promise<void> {
-      await lock(() => {
-        state = loadState();
-        state.relay[String(messageId)] = clientChatId;
-        const keys = Object.keys(state.relay);
-        if (keys.length > 4000) {
-          for (const key of keys.slice(0, keys.length - 4000)) delete state.relay[key];
-        }
-        saveState(state);
-      });
-    },
-    relayClient(messageId: number): number | undefined {
-      state = loadState();
-      return state.relay[String(messageId)];
-    },
-    listSince(startMs: number): Lead[] {
-      state = loadState();
-      return state.leads.filter((lead) => new Date(lead.createdAt).getTime() >= startMs);
-    },
-    pendingNotify(): Lead[] {
-      state = loadState();
-      return state.leads.filter((lead) => lead.tgDelivery === "no_manager" || lead.tgDelivery === "pending");
-    },
-  };
+  );
+  return rows.filter((row): row is { label: string; value: string } => Boolean(row.value));
 }
 
-export type Store = ReturnType<typeof createStore>;
+export const STATUS_TEXT: Record<LeadStatus, string> = {
+  new: "Новая",
+  work: "В работе",
+  sale: "Продажа",
+  refused: "Отказ",
+  spam: "Спам",
+};

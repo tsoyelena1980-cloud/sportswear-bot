@@ -1,18 +1,23 @@
-import { InlineKeyboard, Keyboard, type Context } from "grammy";
+import { GrammyError, InlineKeyboard, Keyboard, type Context } from "grammy";
 import { env } from "../env.js";
-import { normalizePhone, scoreLead, workStatus, type Lead, type Store } from "../domain/lead.js";
+import { clientStatusText, normalizePhone, scoreLead, workStatus, type Lead } from "../domain/lead.js";
+import type { Store } from "../domain/store.js";
+import { formatSum } from "../domain/payment.js";
+import { payPageUrl } from "../payments/service.js";
 import type { LeadInput } from "../domain/quiz.js";
 
 type QuizDeps = {
   store: Store;
   webAppUrl: string | null;
   landingUrl: string;
+  publicUrl: () => string;
   notifyLead: (lead: Lead) => Promise<void>;
 };
 
 export const PICK_LABEL = "Подобрать экипировку";
 export const SITE_LABEL = "Перейти на сайт";
 export const STATUS_LABEL = "Статус заявки";
+export const PAY_LABEL = "💳 Оплатить";
 
 type Audience = "self" | "gift" | "team" | "corp";
 type Field = "audience" | "sport" | "items" | "size" | "timing" | "budget" | "b_sport" | "b_items" | "quantity" | "sizes_known" | "deadline";
@@ -25,8 +30,6 @@ type Session = {
   startedAt: number;
   leadId?: number;
 };
-
-const sessions = new Map<number, Session>();
 
 const QUESTIONS: Record<Field, { title: string; options: [string, string][] }> = {
   audience: {
@@ -157,7 +160,7 @@ export function homeKeyboard(webAppUrl: string | null) {
   const kb = new Keyboard().text(PICK_LABEL).row();
   if (webAppUrl) kb.webApp(SITE_LABEL, webAppUrl);
   else kb.text(SITE_LABEL);
-  kb.row().text(STATUS_LABEL);
+  kb.row().text(STATUS_LABEL).text(PAY_LABEL);
   return kb.resized();
 }
 
@@ -168,7 +171,7 @@ function flowOf(audience: Audience | undefined): Field[] {
 function questionText(field: Field, audience?: Audience): string {
   const flow = flowOf(audience);
   const index = Math.max(flow.indexOf(field), 0) + 1;
-  return `Вопрос ${index} из 6\n${QUESTIONS[field].title}`;
+  return `Вопрос ${index} из ${flow.length}\n${QUESTIONS[field].title}`;
 }
 
 function questionKeyboard(field: Field): InlineKeyboard {
@@ -197,13 +200,14 @@ function resultText(session: Session): string {
     session.audience === "team" || session.audience === "corp"
       ? "На форму нанесём номера, фамилии и логотип."
       : "Можно добавить номер или логотип, если форма командная.";
-  return ["Подбор", "", ...lines, "", print, `Скидка 5%: ${env.PROMO_CODE}`, "", "Напишите телефон — менеджер подтвердит размеры и наличие."].join("\n");
+  return ["Подбор", "", ...lines, "", print, `Скидка 5%: ${env.PROMO_CODE}`].join("\n");
 }
 
-export async function beginQuiz(ctx: Context): Promise<void> {
+export async function beginQuiz(ctx: Context, deps: QuizDeps): Promise<void> {
   const chatId = ctx.chat?.id;
   if (!chatId) return;
-  sessions.set(chatId, { phase: "quiz", field: "audience", answers: {}, startedAt: Date.now() });
+  const session: Session = { phase: "quiz", field: "audience", answers: {}, startedAt: Date.now() };
+  await deps.store.setSession(chatId, session);
   await ctx.reply(questionText("audience"), { reply_markup: questionKeyboard("audience") });
 }
 
@@ -215,10 +219,11 @@ export async function onQuizCallback(ctx: Context, deps: QuizDeps): Promise<void
     await ctx.answerCallbackQuery();
     return;
   }
-  const session = sessions.get(chatId);
+  const session = await deps.store.getSession<Session>(chatId);
   const field = match[1] as Field;
   const value = match[2] ?? "";
-  if (!session || session.phase !== "quiz" || session.field !== field || !QUESTIONS[field].options.some(([id]) => id === value)) {
+  const known = QUESTIONS[field]?.options.some(([id]) => id === value);
+  if (!session || session.phase !== "quiz" || session.field !== field || !known) {
     await ctx.answerCallbackQuery({ text: "Этот шаг уже пройден" });
     return;
   }
@@ -228,15 +233,57 @@ export async function onQuizCallback(ctx: Context, deps: QuizDeps): Promise<void
   const next = flow[flow.indexOf(field) + 1];
   if (next) {
     session.field = next;
+    await deps.store.setSession(chatId, session);
     await ctx.editMessageText(questionText(next, session.audience), { reply_markup: questionKeyboard(next) });
     await ctx.answerCallbackQuery();
     return;
   }
   session.phase = "phone";
   const lead = await ensureQuizLead(ctx, deps, session, null);
-  const number = lead ? `\n\nЗаявка #${lead.id}\nМенеджер взял в работу.` : "";
-  await ctx.editMessageText(resultText(session) + number);
+  await deps.store.setSession(chatId, session);
+  const tail = lead
+    ? `\n\nЗаявка #${lead.id} принята.\nНапишите телефон — менеджер подтвердит размеры и наличие.`
+    : "\n\nНапишите телефон — менеджер подтвердит размеры и наличие.";
+  await ctx.editMessageText(resultText(session) + tail);
   await ctx.answerCallbackQuery({ text: "Подбор готов" });
+}
+
+async function statusReply(deps: QuizDeps, lead: Lead): Promise<string> {
+  const lines = [`Заявка #${lead.id}`, `Статус: ${clientStatusText(lead.status)}`];
+  const unpaid = (await deps.store.paymentsOfLead(lead.id)).filter((p) => p.status === "pending");
+  for (const payment of unpaid) {
+    lines.push(`Счёт #${payment.id} на ${formatSum(payment.amount)} ждёт оплаты.`);
+  }
+  if (unpaid.length) lines.push("", `Нажмите «${PAY_LABEL}», чтобы оплатить.`);
+  return lines.join("\n");
+}
+
+/** Кнопка «Оплатить»: неоплаченные счета клиента со ссылками на страницу оплаты. */
+async function payReply(ctx: Context, deps: QuizDeps, lead: Lead | undefined): Promise<void> {
+  const unpaid = lead ? (await deps.store.paymentsOfLead(lead.id)).filter((p) => p.status === "pending") : [];
+  if (!lead || !unpaid.length) {
+    await ctx.reply(
+      lead
+        ? `По заявке #${lead.id} нет счетов к оплате. Менеджер выставит счёт, когда подтвердит размеры и наличие, — он придёт сюда.`
+        : "Счетов пока нет. Сначала нажмите «Подобрать экипировку» или оставьте заявку на сайте.",
+    );
+    return;
+  }
+  const base = deps.publicUrl();
+  const lines = unpaid.map(
+    (p) => `Счёт #${p.id} — ${formatSum(p.amount)}${p.description ? ` (${p.description})` : ""}`,
+  );
+  const text = [`Счета к оплате по заявке #${lead.id}:`, ...lines, "", "🧪 Тестовый режим: настоящие деньги не списываются."].join("\n");
+  const kb = new InlineKeyboard();
+  for (const p of unpaid) kb.url(`Оплатить ${formatSum(p.amount)} · #${p.id}`, payPageUrl(base, p)).row();
+  try {
+    await ctx.reply(text, { reply_markup: kb });
+  } catch (err) {
+    // Telegram не принимает в кнопках адреса вроде http://127.0.0.1 — тогда даём ссылки текстом.
+    if (!(err instanceof GrammyError)) throw err;
+    const links = unpaid.map((p) => `#${p.id}: ${payPageUrl(base, p)}`);
+    await ctx.reply([text, "", ...links].join("\n"), { link_preview_options: { is_disabled: true } });
+  }
 }
 
 export async function onQuizMessage(ctx: Context, deps: QuizDeps): Promise<boolean> {
@@ -244,7 +291,7 @@ export async function onQuizMessage(ctx: Context, deps: QuizDeps): Promise<boole
   const text = ctx.message?.text?.trim();
   if (!chatId || !text) return false;
   if (text === PICK_LABEL) {
-    await beginQuiz(ctx);
+    await beginQuiz(ctx, deps);
     return true;
   }
   if (text === SITE_LABEL) {
@@ -252,45 +299,60 @@ export async function onQuizMessage(ctx: Context, deps: QuizDeps): Promise<boole
     await ctx.reply(`Сайт: ${url}`);
     return true;
   }
+  const session = await deps.store.getSession<Session>(chatId);
+  if (text === PAY_LABEL) {
+    const lead =
+      (await deps.store.bindClient(chatId, ctx.from?.username)) ??
+      (session?.leadId ? await deps.store.get(session.leadId) : undefined);
+    await payReply(ctx, deps, lead);
+    return true;
+  }
   if (text === STATUS_LABEL) {
-    const session = sessions.get(chatId);
-    if (session?.phase === "phone" && session.audience && !session.leadId) await ensureQuizLead(ctx, deps, session, null);
-    const lead = (await deps.store.bindClient(chatId, ctx.from?.username)) ?? (session?.leadId ? deps.store.get(session.leadId) : undefined);
+    const lead =
+      (await deps.store.bindClient(chatId, ctx.from?.username)) ??
+      (session?.leadId ? await deps.store.get(session.leadId) : undefined);
     if (!lead) {
       await ctx.reply("Заявок пока нет. Нажмите «Подобрать экипировку».");
       return true;
     }
-    await ctx.reply(`Заявка #${lead.id}\nМенеджер взял в работу.`);
+    await ctx.reply(await statusReply(deps, lead), { reply_markup: homeKeyboard(deps.webAppUrl) });
     return true;
   }
-  const session = sessions.get(chatId);
   if (!session) return false;
   if (session.phase === "quiz") {
     await ctx.reply("Нажмите один из вариантов под вопросом.");
     return true;
   }
-  if (session.phase !== "phone") return false;
   const phone = normalizePhone(text);
   if (!phone || !session.audience) {
-    sessions.delete(chatId);
+    // Не телефон — значит, вопрос менеджеру. Сессию закрываем, сообщение уйдёт менеджеру.
+    await deps.store.clearSession(chatId);
     return false;
   }
   const lead = await ensureQuizLead(ctx, deps, session, phone);
-  sessions.delete(chatId);
+  await deps.store.clearSession(chatId);
   if (!lead) return true;
   const hours = workStatus();
-  const when = hours.open ? "Менеджер напишет в течение 15 минут." : "Менеджер ответит в рабочее время, 9:00–18:00.";
-  await ctx.reply(`Заявка #${lead.id}\nМенеджер взял в работу.\n${when}\nПромокод: ${env.PROMO_CODE}`);
+  const when = hours.open ? "Менеджер напишет в течение 15 минут." : "Менеджер ответит в рабочее время: пн–сб, 9:00–18:00.";
+  await ctx.reply(`Спасибо! Телефон добавлен к заявке #${lead.id}.\n${when}\nПромокод: ${env.PROMO_CODE}`, {
+    reply_markup: homeKeyboard(deps.webAppUrl),
+  });
   return true;
 }
 
 async function ensureQuizLead(ctx: Context, deps: QuizDeps, session: Session, phone: string | null): Promise<Lead | undefined> {
   if (session.leadId && phone) {
+    const duplicate = await deps.store.recentDuplicate(phone);
     const updated = await deps.store.update(session.leadId, (row) => {
       row.phoneE164 = phone;
       row.input.contact.phone = phone;
+      if (duplicate && !row.flags.includes("dup")) row.flags.push("dup");
     });
-    if (updated) await deps.notifyLead(updated);
+    if (updated) {
+      await deps.store.markPhone(phone, updated.id);
+      // Карточка у менеджера обновится на месте, второй раз не придёт.
+      await deps.notifyLead(updated);
+    }
     return updated;
   }
   if (session.leadId) return deps.store.get(session.leadId);
@@ -334,7 +396,7 @@ async function ensureQuizLead(ctx: Context, deps: QuizDeps, session: Session, ph
     },
   };
   const flags: string[] = [];
-  if (phone && deps.store.recentDuplicate(phone)) flags.push("dup");
+  if (phone && (await deps.store.recentDuplicate(phone))) flags.push("dup");
   const { score, label } = scoreLead(input);
   const id = await deps.store.nextId();
   const lead: Lead = {
@@ -354,5 +416,5 @@ async function ensureQuizLead(ctx: Context, deps: QuizDeps, session: Session, ph
   await deps.store.create(lead);
   session.leadId = id;
   await deps.notifyLead(lead);
-  return lead;
+  return deps.store.get(id);
 }

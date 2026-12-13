@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 const emptyToUndefined = (v: unknown) => (v === "" || v === undefined ? undefined : v);
@@ -21,6 +22,33 @@ const EnvSchema = z.object({
   ),
   MIN_QUIZ_SECONDS: z.coerce.number().int().min(0).default(8),
   WEBAPP_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
+  /** Секрет, который Telegram присылает с каждым webhook. Если пусто — выводится из токена. */
+  TELEGRAM_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().regex(/^[A-Za-z0-9_-]{16,256}$/).optional()),
+
+  /** Пароль входа в админку на сайте (/admin). Пусто — админка выключена. */
+  ADMIN_PASSWORD: z.preprocess(emptyToUndefined, z.string().min(10, "пароль админки — минимум 10 символов").optional()),
+
+  // --- Оплата (только тестовый режим) ---
+  STRIPE_SECRET_KEY: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .regex(/^(sk|rk)_test_/, "нужен тестовый ключ sk_test_... (боевые ключи бот не принимает)")
+      .optional(),
+  ),
+  STRIPE_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().startsWith("whsec_").optional()),
+  /** Stripe не принимает суммы в сумах больше ~1 млн, поэтому по умолчанию пересчитываем в доллары. */
+  STRIPE_CURRENCY: z.preprocess(emptyToUndefined, z.enum(["usd", "eur", "uzs"]).default("usd")),
+  /** Сколько сумов в одной единице STRIPE_CURRENCY (для usd/eur). */
+  STRIPE_RATE: z.coerce.number().positive().default(12500),
+
+  PAYME_MERCHANT_ID: z.preprocess(emptyToUndefined, z.string().regex(/^[a-f0-9]{24}$/i, "ID кассы Payme — 24 символа").optional()),
+  PAYME_KEY: z.preprocess(emptyToUndefined, z.string().min(8).optional()),
+  PAYME_CHECKOUT_URL: z.preprocess(emptyToUndefined, z.string().url().default("https://test.paycom.uz")),
+
+  CLICK_SERVICE_ID: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
+  CLICK_MERCHANT_ID: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
+  CLICK_SECRET_KEY: z.preprocess(emptyToUndefined, z.string().min(4).optional()),
 });
 
 const parsed = EnvSchema.safeParse(process.env);
@@ -44,4 +72,11 @@ export const env = {
     process.env.VERCEL && vercelHost
       ? `https://${vercelHost}`
       : (data.LANDING_URL ?? `http://127.0.0.1:${data.PORT}`),
+  TELEGRAM_WEBHOOK_SECRET:
+    data.TELEGRAM_WEBHOOK_SECRET ??
+    createHash("sha256").update(`webhook:${data.TELEGRAM_BOT_TOKEN}`).digest("hex").slice(0, 48),
 };
+
+if (data.PAYME_CHECKOUT_URL.includes("checkout.paycom.uz")) {
+  console.warn("⚠️ PAYME_CHECKOUT_URL указывает на боевую кассу Payme. Для теста нужен https://test.paycom.uz");
+}
