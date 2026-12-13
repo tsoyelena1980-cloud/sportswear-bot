@@ -61,12 +61,14 @@ function ensureReady(): Promise<void> {
 const hook = webhookCallback(bot, "http", { secretToken: env.TELEGRAM_WEBHOOK_SECRET });
 
 export default async function vercelHandler(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  await ensureReady();
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   if (url.pathname === "/api/telegram") {
+    await ensureReady();
     await hook(req, res);
     return;
   }
+  // Сайт, оплата и админка работают, даже если Telegram сейчас недоступен (попробуем снова при следующем запросе).
+  await ensureReady().catch((err) => console.error("Telegram недоступен:", err instanceof Error ? err.message : err));
   await handleRequest(req, res, {
     quiz,
     store,
