@@ -17,6 +17,38 @@ import { startHttp } from "./server/http.js";
 import { startTunnel, stopTunnel } from "./tunnel.js";
 import { enabledProviders } from "./payments/service.js";
 
+// Защита рабочего сайта от локального запуска.
+// 1. Локально данные хранятся в data/kv.json, даже если в окружении оказались ключи рабочей базы Redis
+//    (например, после `vercel env pull`). Работать с Redis локально можно только явно: LOCAL_USE_REDIS=1.
+const REDIS_VARS = ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_URL", "KV_REST_API_TOKEN"];
+if (process.env.LOCAL_USE_REDIS !== "1" && REDIS_VARS.some((name) => process.env[name])) {
+  for (const name of REDIS_VARS) delete process.env[name];
+  console.log("Ключи Redis в окружении пропущены: локально данные хранятся в data/kv.json (LOCAL_USE_REDIS=1 — использовать Redis).");
+}
+
+// 2. Если у этого бота есть webhook (бот работает на сайте), локальный запуск его не перехватывает:
+//    иначе бот на сайте перестанет отвечать клиентам. Для локальной проверки заведите отдельного тестового бота.
+async function webhookUrl(): Promise<string | null> {
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getWebhookInfo`);
+    const data = (await res.json()) as { ok: boolean; result?: { url?: string } };
+    return data.ok && data.result?.url ? data.result.url : null;
+  } catch {
+    return null; // Нет связи с Telegram: дальше бот всё равно не запустится и сообщит об ошибке.
+  }
+}
+const liveWebhook = await webhookUrl();
+if (liveWebhook && process.env.LOCAL_TAKE_OVER_BOT !== "1") {
+  console.error(
+    `\n⛔ Этот бот уже работает на сайте (${new URL(liveWebhook).host}).\n` +
+      "   Локальный запуск отключил бы его там, и клиенты перестали бы получать ответы.\n" +
+      "   Для проверки на компьютере создайте отдельного тестового бота в @BotFather\n" +
+      "   и укажите его токен в TELEGRAM_BOT_TOKEN в файле .env.\n" +
+      "   Перехватить рабочего бота всё же можно: LOCAL_TAKE_OVER_BOT=1 (сайт вернёт его при следующем деплое).\n",
+  );
+  process.exit(1);
+}
+
 const dataDir = path.join(projectRoot, "data");
 const quiz = loadQuiz();
 const store = createStore(createKV(dataDir), {
