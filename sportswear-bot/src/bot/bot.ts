@@ -10,9 +10,11 @@ import {
   workStatus,
   type Lead,
   type LeadStatus,
-  type Store,
 } from "../domain/lead.js";
+import type { Store } from "../domain/store.js";
 import type { QuizConfig } from "../domain/quiz.js";
+import { formatSum, parseSum, PROVIDER_TITLE, type Payment } from "../domain/payment.js";
+import { createInvoice, enabledProviders, payPageUrl } from "../payments/service.js";
 import { homeKeyboard, onQuizCallback, onQuizMessage } from "./clientQuiz.js";
 
 const STATUSES = new Set<LeadStatus>(["work", "sale", "refused", "spam"]);
@@ -22,31 +24,62 @@ export type BotDeps = {
   quiz: QuizConfig;
   landingUrl: string;
   webAppUrl: string | null;
+  /** Публичный адрес сайта: на него ведут ссылки на оплату и возвраты от платёжных систем. */
+  publicUrl: () => string;
 };
 
+export const BOT_COMMANDS = [
+  { command: "start", description: "Начать" },
+  { command: "manager", description: "Получать заявки с сайта" },
+  { command: "new", description: "Новые заявки" },
+  { command: "today", description: "Заявки за сегодня" },
+  { command: "invoice", description: "Выставить счёт: /invoice 1001 450000" },
+];
+
 function usernameOf(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  return raw.replace(/^@/, "");
+  const nick = raw?.replace(/^@/, "");
+  return nick && /^[A-Za-z0-9_]{5,32}$/.test(nick) ? nick : undefined;
 }
 
-export function leadKeyboard(lead: Lead): InlineKeyboard {
-  const kb = new InlineKeyboard();
-  const nick = usernameOf(lead.input.contact.tg_username);
-  if (nick) kb.url("Написать в TG", `https://t.me/${nick}`);
-  kb.url("Позвонить", `tel:${lead.phoneE164}`);
+function statusButtons(kb: InlineKeyboard, lead: Lead): InlineKeyboard {
   if (lead.status === "new" || lead.status === "work") {
     kb.row()
       .text("В работу", `st:${lead.id}:work`)
       .text("Продажа", `st:${lead.id}:sale`)
       .row()
       .text("Отказ", `st:${lead.id}:refused`)
-      .text("Спам", `st:${lead.id}:spam`);
+      .text("Спам", `st:${lead.id}:spam`)
+      .row()
+      .text("💳 Выставить счёт", `inv:${lead.id}`);
   }
   return kb;
 }
 
-async function sendLeadToManager(bot: Bot, store: Store, quiz: QuizConfig, lead: Lead): Promise<void> {
-  const manager = store.getManager();
+/** Кнопки под карточкой заявки. Телефон — в тексте: ссылки tel: Telegram в кнопках не принимает. */
+export function leadKeyboard(lead: Lead, withLinks = true): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  const nick = usernameOf(lead.input.contact.tg_username);
+  if (withLinks && nick) kb.url("Написать в TG", `https://t.me/${nick}`);
+  return statusButtons(kb, lead);
+}
+
+function isNotModified(err: unknown): boolean {
+  return err instanceof GrammyError && err.description.includes("message is not modified");
+}
+
+function isBadButton(err: unknown): boolean {
+  if (!(err instanceof GrammyError)) return false;
+  const text = err.description.toLowerCase();
+  return text.includes("url") || text.includes("button");
+}
+
+/**
+ * Отправляет менеджеру карточку заявки. Если карточка уже отправлялась — обновляет её,
+ * а не шлёт вторую (например, когда клиент дописал телефон в боте).
+ */
+export async function deliverLead(bot: Bot, deps: BotDeps, lead: Lead): Promise<void> {
+  const { store, quiz } = deps;
+  const manager = await store.getManager();
   if (!manager) {
     await store.update(lead.id, (row) => {
       row.tgDelivery = "no_manager";
@@ -55,55 +88,142 @@ async function sendLeadToManager(bot: Bot, store: Store, quiz: QuizConfig, lead:
     return;
   }
   const text = leadMessage(quiz, lead);
-  const hours = workStatus(new Date(lead.createdAt));
-  try {
-    const sent = await bot.api.sendMessage(manager, text, {
-      parse_mode: "HTML",
-      reply_markup: leadKeyboard(lead),
-      link_preview_options: { is_disabled: true },
-      disable_notification: !hours.open,
-    });
-    await store.update(lead.id, (row) => {
-      row.tgDelivery = "ok";
-      row.tgMessageId = sent.message_id;
-      row.tgText = text;
-    });
-  } catch (err) {
-    const description = err instanceof GrammyError ? err.description : String(err);
-    if (description.toLowerCase().includes("url") || description.toLowerCase().includes("button")) {
-      const plain = new InlineKeyboard();
-      if (lead.status === "new" || lead.status === "work") {
-        plain
-          .text("В работу", `st:${lead.id}:work`)
-          .text("Продажа", `st:${lead.id}:sale`)
-          .row()
-          .text("Отказ", `st:${lead.id}:refused`)
-          .text("Спам", `st:${lead.id}:spam`);
-      }
-      const withPhone = `${text}\n\n📞 ${formatPhone(lead.phoneE164)}`;
-      try {
-        const sent = await bot.api.sendMessage(manager, withPhone, {
-          parse_mode: "HTML",
-          reply_markup: plain,
-          link_preview_options: { is_disabled: true },
-        });
-        await store.update(lead.id, (row) => {
-          row.tgDelivery = "ok";
-          row.tgMessageId = sent.message_id;
-          row.tgText = withPhone;
-        });
-        return;
-      } catch (retryErr) {
-        console.error("Не удалось отправить заявку менеджеру:", retryErr);
-      }
-    } else {
-      console.error("Не удалось отправить заявку менеджеру:", err);
+  const options = { parse_mode: "HTML" as const, link_preview_options: { is_disabled: true } };
+
+  if (lead.tgMessageId && lead.tgDelivery === "ok") {
+    try {
+      await bot.api.editMessageText(manager, lead.tgMessageId, text, { ...options, reply_markup: leadKeyboard(lead) });
+      await store.update(lead.id, (row) => {
+        row.tgText = text;
+      });
+      return;
+    } catch (err) {
+      if (isNotModified(err)) return;
+      console.error(`Не удалось обновить карточку #${lead.id}, отправляю заново:`, err);
     }
-    await store.update(lead.id, (row) => {
-      row.tgDelivery = "failed";
-      row.tgText = text;
+  }
+
+  const hours = workStatus(new Date(lead.createdAt));
+  for (const withLinks of [true, false]) {
+    try {
+      const sent = await bot.api.sendMessage(manager, text, {
+        ...options,
+        reply_markup: leadKeyboard(lead, withLinks),
+        disable_notification: !hours.open,
+      });
+      await store.update(lead.id, (row) => {
+        row.tgDelivery = "ok";
+        row.tgMessageId = sent.message_id;
+        row.tgText = text;
+      });
+      return;
+    } catch (err) {
+      if (withLinks && isBadButton(err)) continue;
+      console.error("Не удалось отправить заявку менеджеру:", err);
+      break;
+    }
+  }
+  await store.update(lead.id, (row) => {
+    row.tgDelivery = "failed";
+    row.tgText = text;
+  });
+}
+
+/** Отправляет сообщение с кнопкой-ссылкой; если Telegram не принял ссылку (например, http://127.0.0.1), — ссылкой в тексте. */
+async function sendWithLink(bot: Bot, chatId: number, text: string, label: string, url: string): Promise<void> {
+  try {
+    await bot.api.sendMessage(chatId, text, { reply_markup: new InlineKeyboard().url(label, url) });
+  } catch (err) {
+    if (!isBadButton(err)) throw err;
+    await bot.api.sendMessage(chatId, `${text}\n\n${label}: ${url}`, { link_preview_options: { is_disabled: true } });
+  }
+}
+
+/** Создаёт счёт и отправляет его клиенту в бот (если клиент подключён). Отчитывается менеджеру. */
+async function issueInvoice(
+  bot: Bot,
+  deps: BotDeps,
+  managerChat: number,
+  leadId: number,
+  amount: number,
+  description: string,
+): Promise<void> {
+  const providers = enabledProviders();
+  if (!providers.length) {
+    await bot.api.sendMessage(
+      managerChat,
+      "Оплата не настроена: впишите в .env ключи Stripe, Payme или Click (образец — .env.example) и перезапустите бота.",
+    );
+    return;
+  }
+  const result = await createInvoice(deps.store, leadId, amount, description);
+  if (!result.ok) {
+    await bot.api.sendMessage(managerChat, result.error);
+    return;
+  }
+  const payment = result.payment;
+  const lead = result.lead;
+  const url = payPageUrl(deps.publicUrl(), payment);
+  const ways = providers.map((p) => PROVIDER_TITLE[p]).join(", ");
+  let clientNote = "Клиент не подключён к боту — отправьте ему ссылку сами.";
+  if (lead.clientChatId) {
+    const text = [
+      `Счёт #${payment.id} по заявке #${lead.id}`,
+      `Сумма: ${formatSum(payment.amount)}`,
+      payment.description ? `За что: ${payment.description}` : "",
+      `Способы: ${ways}.`,
+      "",
+      "🧪 Тестовый режим: настоящие деньги не списываются.",
+    ]
+      .filter((line, i, all) => line || all[i - 1])
+      .join("\n");
+    try {
+      await sendWithLink(bot, lead.clientChatId, text, "💳 Оплатить", url);
+      clientNote = "Клиент получил счёт в боте.";
+    } catch (err) {
+      const blocked = err instanceof GrammyError && err.error_code === 403;
+      clientNote = blocked ? "Клиент заблокировал бота — отправьте ссылку сами." : "Не удалось отправить счёт клиенту — отправьте ссылку сами.";
+      console.error(`Счёт #${payment.id} не ушёл клиенту:`, err);
+    }
+  }
+  await bot.api.sendMessage(
+    managerChat,
+    `💳 Счёт #${payment.id} на ${formatSum(payment.amount)} по заявке #${lead.id} создан.\n${clientNote}\nСсылка на оплату: ${url}`,
+    { link_preview_options: { is_disabled: true } },
+  );
+}
+
+/** Сообщает менеджеру и клиенту об оплате или её отмене. Вызывается из обработчиков платёжных систем. */
+export async function notifyPayment(bot: Bot, deps: BotDeps, payment: Payment, event: "paid" | "cancelled"): Promise<void> {
+  const { store } = deps;
+  const provider = payment.provider ? PROVIDER_TITLE[payment.provider] : "оплата";
+  let lead = await store.get(payment.leadId);
+  if (event === "paid" && lead && lead.status !== "sale") {
+    lead = await store.update(lead.id, (row) => {
+      row.status = "sale";
+      row.statusLog.push({ status: "sale", at: new Date().toISOString(), by: `оплата ${provider}` });
     });
   }
+  if (lead) await deliverLead(bot, deps, lead).catch((err) => console.error(err));
+
+  const manager = await store.getManager();
+  const managerText =
+    event === "paid"
+      ? `✅ Оплачен счёт #${payment.id} по заявке #${payment.leadId}: ${formatSum(payment.amount)} через ${provider}.`
+      : `↩️ ${provider} отменил оплату счёта #${payment.id} по заявке #${payment.leadId} (${formatSum(payment.amount)}).`;
+  if (manager) await bot.api.sendMessage(manager, managerText).catch((err) => console.error(err));
+
+  if (lead?.clientChatId && lead.clientChatId !== manager) {
+    const clientText =
+      event === "paid"
+        ? `✅ Оплата получена: счёт #${payment.id}, ${formatSum(payment.amount)}. Спасибо! Менеджер свяжется по доставке.`
+        : `Оплата счёта #${payment.id} отменена. Если это ошибка, напишите в этот чат.`;
+    await bot.api.sendMessage(lead.clientChatId, clientText).catch((err) => console.error(err));
+  }
+}
+
+async function isManager(store: Store, chatId: number | undefined): Promise<boolean> {
+  return Boolean(chatId) && (await store.getManager()) === chatId;
 }
 
 export function createBot(deps: BotDeps): Bot {
@@ -120,30 +240,29 @@ export function createBot(deps: BotDeps): Bot {
         await ctx.reply("Ссылка на заявку не подошла. Откройте подбор ещё раз с сайта.");
         return;
       }
-      const lead = await store.update(id, (row) => {
-        row.clientChatId = ctx.chat.id;
-      });
-      if (!lead) {
+      const before = await store.get(id);
+      if (!before) {
         await ctx.reply("Заявку с этим номером не нашли. Пройдите подбор на сайте ещё раз.");
         return;
       }
+      const lead = await store.update(id, (row) => {
+        row.clientChatId = ctx.chat.id;
+        row.clientNotified = true;
+      });
+      if (!lead) return;
       const hours = workStatus();
       const when = hours.open
         ? "Менеджер свяжется в течение 15 минут."
-        : "Менеджер работает с 9:00 до 18:00 и ответит утром.";
-      const fresh = !lead.clientNotified;
-      await store.update(id, (row) => {
-        row.clientNotified = true;
-      });
+        : "Менеджер работает пн–сб с 9:00 до 18:00 и ответит в рабочее время.";
       await ctx.reply(
         `Здравствуйте, ${lead.input.contact.name}! Заявка #${lead.id} принята.\nСтатус: ${clientStatusText(lead.status)}\nВаш промокод на 5%: ${env.PROMO_CODE}\n${when}\nМожете написать вопрос прямо сюда.`,
         { reply_markup: homeKeyboard(deps.webAppUrl) },
       );
-      const manager = store.getManager();
-      if (fresh && manager && manager !== ctx.chat.id) {
+      const manager = await store.getManager();
+      if (!before.clientNotified && manager && manager !== ctx.chat.id) {
         const note = `🤝 Клиент по заявке #${lead.id} подключился к боту. Ответьте на это сообщение — ответ уйдёт клиенту.`;
         const sent = await bot.api.sendMessage(manager, note, {
-          reply_parameters: lead.tgMessageId ? { message_id: lead.tgMessageId } : undefined,
+          reply_parameters: lead.tgMessageId ? { message_id: lead.tgMessageId, allow_sending_without_reply: true } : undefined,
         });
         await store.rememberRelay(sent.message_id, ctx.chat.id);
       }
@@ -160,17 +279,18 @@ export function createBot(deps: BotDeps): Bot {
       await ctx.reply("Менеджер уже назначен в другом чате.");
       return;
     }
-    await ctx.reply("Этот чат будет получать заявки с сайта. Команды: /new — новые, /today — за сегодня.");
-    const pending = store.pendingNotify();
-    for (const lead of pending) await sendLeadToManager(bot, store, quiz, lead);
+    await ctx.reply(
+      "Этот чат будет получать заявки с сайта.\nКоманды: /new — новые, /today — за сегодня, /invoice 1001 450000 — счёт клиенту.\nСчёт можно выставить и кнопкой «💳 Выставить счёт» под заявкой.",
+    );
+    for (const lead of await store.pendingNotify()) await deliverLead(bot, deps, lead);
   });
 
   bot.command("new", async (ctx) => {
-    if (store.getManager() !== ctx.chat.id) {
+    if (!(await isManager(store, ctx.chat.id))) {
       await ctx.reply("Команда доступна менеджеру. Сначала отправьте /manager.");
       return;
     }
-    const fresh = store.listSince(0).filter((lead) => lead.status === "new").slice(-10);
+    const fresh = (await store.recent(200)).filter((lead) => lead.status === "new").slice(-10);
     if (!fresh.length) {
       await ctx.reply("Новых заявок нет.");
       return;
@@ -180,34 +300,62 @@ export function createBot(deps: BotDeps): Bot {
   });
 
   bot.command("today", async (ctx) => {
-    if (store.getManager() !== ctx.chat.id) {
+    if (!(await isManager(store, ctx.chat.id))) {
       await ctx.reply("Команда доступна менеджеру. Сначала отправьте /manager.");
       return;
     }
-    const start = new Date();
-    const z = new Intl.DateTimeFormat("en-CA", {
+    const day = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Tashkent",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
-    }).format(start);
-    const from = new Date(`${z}T00:00:00+05:00`).getTime();
-    const rows = store.listSince(from);
+    }).format(new Date());
+    const from = new Date(`${day}T00:00:00+05:00`).getTime();
+    const rows = await store.listSince(from);
     const hot = rows.filter((lead) => lead.label === "hot").length;
     await ctx.reply(`Сегодня заявок: ${rows.length}. Горячих: ${hot}.`);
+  });
+
+  bot.command("invoice", async (ctx) => {
+    if (!(await isManager(store, ctx.chat.id))) {
+      await ctx.reply("Команда доступна менеджеру. Сначала отправьте /manager.");
+      return;
+    }
+    const match = /^#?(\d+)\s+([\d\s.,]+?)(?:\s+([^\d\s].*))?$/s.exec(String(ctx.match ?? "").trim());
+    const amount = match ? parseSum(match[2] ?? "") : null;
+    if (!match || !amount) {
+      await ctx.reply("Формат: /invoice <номер заявки> <сумма в сумах> [за что]\nНапример: /invoice 1001 450000 Худи и костюм\nСумма — от 1 000 до 100 000 000 сум.");
+      return;
+    }
+    await issueInvoice(bot, deps, ctx.chat.id, Number(match[1]), amount, (match[3] ?? "").trim());
   });
 
   const quizDeps = {
     store,
     webAppUrl: deps.webAppUrl,
     landingUrl: deps.landingUrl,
+    publicUrl: deps.publicUrl,
     notifyLead: (lead: Lead) => deliverLead(bot, deps, lead),
   };
 
   bot.callbackQuery(/^qz:/, (ctx) => onQuizCallback(ctx, quizDeps));
 
+  bot.callbackQuery(/^inv:(\d+)$/, async (ctx) => {
+    if (!(await isManager(store, ctx.chat?.id))) {
+      await ctx.answerCallbackQuery({ text: "Недоступно" });
+      return;
+    }
+    const id = Number(ctx.match[1]);
+    await ctx.answerCallbackQuery();
+    const prompt = await ctx.reply(
+      `Счёт по заявке #${id}. Ответьте на это сообщение суммой в сумах, можно с описанием.\nНапример: 450000 Худи и костюм`,
+      { reply_markup: { force_reply: true, input_field_placeholder: "450000 Худи и костюм" } },
+    );
+    await store.rememberInvoicePrompt(prompt.message_id, id);
+  });
+
   bot.callbackQuery(/^st:(\d+):(work|sale|refused|spam)$/, async (ctx) => {
-    if (store.getManager() !== ctx.chat?.id) {
+    if (!(await isManager(store, ctx.chat?.id))) {
       await ctx.answerCallbackQuery({ text: "Недоступно" });
       return;
     }
@@ -217,7 +365,7 @@ export function createBot(deps: BotDeps): Bot {
       await ctx.answerCallbackQuery({ text: "Неизвестный статус" });
       return;
     }
-    const current = store.get(id);
+    const current = await store.get(id);
     if (!current) {
       await ctx.answerCallbackQuery({ text: "Заявка не найдена" });
       return;
@@ -246,7 +394,7 @@ export function createBot(deps: BotDeps): Bot {
         row.tgText = text;
       });
     } catch (err) {
-      console.error("Не удалось обновить сообщение заявки:", err);
+      if (!isNotModified(err)) console.error("Не удалось обновить сообщение заявки:", err);
     }
     await ctx.answerCallbackQuery({ text: `Статус: ${statusTitle(status)}` });
     const notice = updated.clientChatId ? clientStatusNotice(updated.id, updated.status) : null;
@@ -261,15 +409,32 @@ export function createBot(deps: BotDeps): Bot {
   });
 
   bot.on("message", async (ctx) => {
-    if (await onQuizMessage(ctx, quizDeps)) return;
-    const manager = store.getManager();
-    if (manager && ctx.chat.id === manager) {
-      const replyId = ctx.message.reply_to_message?.message_id;
-      if (!replyId) {
-        await ctx.reply('Чтобы ответить клиенту, нажмите «Ответить» на его сообщение.');
+    const manager = await store.getManager();
+    const replyId = ctx.message.reply_to_message?.message_id;
+    const isManagerChat = Boolean(manager) && ctx.chat.id === manager;
+
+    // Ответ менеджера на «Счёт по заявке #…» — сумма счёта.
+    const invoiceLead = isManagerChat && replyId ? await store.invoicePromptLead(replyId) : undefined;
+    if (invoiceLead && manager) {
+      const match = /^([\d\s.,]+?)(?:\s+([^\d\s].*))?$/s.exec(ctx.message.text?.trim() ?? "");
+      const amount = match ? parseSum(match[1] ?? "") : null;
+      if (!match || !amount) {
+        await ctx.reply("Не поняла сумму. Ответьте на сообщение ещё раз, например: 450000 Худи и костюм");
         return;
       }
-      const clientId = store.relayClient(replyId);
+      await issueInvoice(bot, deps, manager, invoiceLead, amount, (match[2] ?? "").trim());
+      return;
+    }
+
+    // Кнопки и квиз клиента (менеджер тоже может пройти подбор, чтобы проверить бота).
+    if (await onQuizMessage(ctx, quizDeps)) return;
+
+    if (isManagerChat) {
+      if (!replyId) {
+        await ctx.reply("Чтобы ответить клиенту, нажмите «Ответить» на его сообщение.");
+        return;
+      }
+      const clientId = await store.relayClient(replyId);
       if (!clientId) {
         await ctx.reply("Это сообщение не связано с клиентом.");
         return;
@@ -283,9 +448,9 @@ export function createBot(deps: BotDeps): Bot {
       return;
     }
 
-    const lead = store.findByClient(ctx.chat.id);
+    const lead = await store.findByClient(ctx.chat.id);
     if (!manager) {
-      await ctx.reply("Сообщение сохранено у бота. Менеджер ответит, когда подключится.");
+      await ctx.reply("Сообщение получено. Менеджер ответит, когда подключится.");
       return;
     }
     const title = lead
@@ -302,8 +467,4 @@ export function createBot(deps: BotDeps): Bot {
   });
 
   return bot;
-}
-
-export async function deliverLead(bot: Bot, deps: BotDeps, lead: Lead): Promise<void> {
-  await sendLeadToManager(bot, deps.store, deps.quiz, lead);
 }

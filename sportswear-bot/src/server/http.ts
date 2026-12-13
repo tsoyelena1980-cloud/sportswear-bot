@@ -5,14 +5,10 @@ import path from "node:path";
 import { env } from "../env.js";
 import { LeadInput, unknownAnswerIds, type QuizConfig } from "../domain/quiz.js";
 import { projectRoot } from "../domain/quiz.js";
-import {
-  normalizePhone,
-  scoreLead,
-  signLead,
-  workStatus,
-  type Lead,
-  type Store,
-} from "../domain/lead.js";
+import { normalizePhone, scoreLead, signLead, workStatus, type Lead } from "../domain/lead.js";
+import type { Store } from "../domain/store.js";
+import { handlePaymentRoute } from "../payments/routes.js";
+import type { PaymentEvent } from "../payments/service.js";
 
 const webRoot = path.join(projectRoot, "web");
 
@@ -39,7 +35,7 @@ function send(res: ServerResponse, status: number, body: unknown, type = "applic
   res.end(payload);
 }
 
-function readBody(req: IncomingMessage, limit = 16 * 1024): Promise<string> {
+export function readBody(req: IncomingMessage, limit = 16 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -61,21 +57,6 @@ function clientIp(req: IncomingMessage): string {
   const forwarded = req.headers["x-forwarded-for"];
   if (typeof forwarded === "string" && forwarded.length) return forwarded.split(",")[0]!.trim();
   return req.socket.remoteAddress ?? "unknown";
-}
-
-const hits = new Map<string, number[]>();
-
-function rateLimited(ip: string): boolean {
-  const now = Date.now();
-  const windowMs = 10 * 60 * 1000;
-  const recent = (hits.get(ip) ?? []).filter((ts) => now - ts < windowMs);
-  if (recent.length >= 3) {
-    hits.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  hits.set(ip, recent);
-  return false;
 }
 
 function telegramUserId(initData: string): number | null {
@@ -121,13 +102,25 @@ export type HttpDeps = {
   store: Store;
   botUsername: () => string | null;
   onLead: (lead: Lead) => Promise<void>;
+  onPaymentEvent: PaymentEvent;
+  publicUrl: () => string;
 };
 
 export async function handleRequest(req: IncomingMessage, res: ServerResponse, deps: HttpDeps): Promise<void> {
     try {
       const url = new URL(req.url ?? "/", `http://127.0.0.1:${env.PORT}`);
       if (req.method === "GET" && url.pathname === "/health") {
-        send(res, 200, { ok: true, uptime_sec: Math.round(process.uptime()), sheets: "local-file" });
+        send(res, 200, { ok: true, uptime_sec: Math.round(process.uptime()), storage: deps.store.kind });
+        return;
+      }
+      if (
+        await handlePaymentRoute(req, res, url, {
+          store: deps.store,
+          publicUrl: deps.publicUrl,
+          onPaymentEvent: deps.onPaymentEvent,
+          readBody: (r) => readBody(r, 64 * 1024),
+        })
+      ) {
         return;
       }
       if (req.method === "GET" && url.pathname === "/api/quiz-config") {
@@ -149,7 +142,7 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
           send(res, 403, { ok: false, error: "origin" });
           return;
         }
-        if (rateLimited(clientIp(req))) {
+        if (await deps.store.rateLimited(clientIp(req))) {
           send(res, 429, { ok: false, error: "rate_limit" });
           return;
         }
@@ -202,7 +195,7 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
         }
         const flags: string[] = [];
         if ((input.meta.quiz_duration_sec ?? 999) < env.MIN_QUIZ_SECONDS) flags.push("bot");
-        if (deps.store.recentDuplicate(phone)) flags.push("dup");
+        if (await deps.store.recentDuplicate(phone)) flags.push("dup");
         const { score, label } = scoreLead(input);
         const id = await deps.store.nextId();
         const hours = workStatus();
@@ -221,7 +214,8 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
           clientChatId: telegramUserId(initData) ?? undefined,
         };
         await deps.store.create(lead);
-        void deps.onLead(lead).catch((err) => console.error(err));
+        // Ждём отправку менеджеру до ответа: на Vercel функция «засыпает» сразу после ответа.
+        await deps.onLead(lead).catch((err) => console.error(err));
         const username = deps.botUsername();
         const sig = signLead(id, env.DEEPLINK_SECRET);
         send(res, 200, {

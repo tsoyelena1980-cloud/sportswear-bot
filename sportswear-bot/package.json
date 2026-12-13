@@ -3,11 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p .",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test:payments": "tsx scripts/test-payments.ts",
+    "typecheck": "tsc -p . --noEmit"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

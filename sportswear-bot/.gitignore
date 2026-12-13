@@ -1,4 +1,7 @@
 node_modules/
 dist/
 data/
-.env
+public/
+.vercel
+.env*
+!.env.example
