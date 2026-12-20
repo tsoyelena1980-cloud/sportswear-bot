@@ -4,6 +4,7 @@ import {
   leadMessage,
   clientStatusNotice,
   clientStatusText,
+  STATUS_TEXT,
   verifyLeadSig,
   workStatus,
   type Lead,
@@ -25,7 +26,7 @@ export type BotDeps = {
   publicUrl: () => string;
 };
 
-/** Меню бота — только для клиентов. Всё управление заказами — в админке на сайте. */
+/** Меню бота — только для клиентов. Подтвердить заказ можно кнопкой в карточке, остальное — в админке на сайте. */
 export const BOT_COMMANDS = [{ command: "start", description: "Начать" }];
 
 function isNotModified(err: unknown): boolean {
@@ -45,8 +46,18 @@ function adminLink(deps: BotDeps, lead: Lead): string {
   return `\n\n<a href="${base}/admin#lead-${lead.id}">Открыть в админке →</a>`;
 }
 
+/** Префикс кнопки «Подтвердить заказ» в карточке заявки у администратора. */
+export const CONFIRM_PREFIX = "ord:ok:";
+
+/** Кнопка «Подтвердить заказ» — только у новых заявок. После подтверждения кнопка пропадает. */
+function managerKeyboard(lead: Lead): InlineKeyboard | undefined {
+  if (lead.status !== "new") return undefined;
+  return new InlineKeyboard().text("✅ Подтвердить заказ", `${CONFIRM_PREFIX}${lead.id}`);
+}
+
 /**
- * Уведомление о заявке в чат менеджера (без кнопок: статусы и счета — в админке).
+ * Уведомление о заявке в чат менеджера. У новой заявки есть кнопка «Подтвердить заказ»,
+ * остальное (другие статусы, счета) — в админке.
  * Если карточка уже отправлялась — обновляет её, а не шлёт вторую.
  */
 export async function deliverLead(bot: Bot, deps: BotDeps, lead: Lead): Promise<void> {
@@ -59,7 +70,12 @@ export async function deliverLead(bot: Bot, deps: BotDeps, lead: Lead): Promise<
     return;
   }
   const text = leadMessage(quiz, lead) + adminLink(deps, lead);
-  const options = { parse_mode: "HTML" as const, link_preview_options: { is_disabled: true } };
+  const keyboard = managerKeyboard(lead);
+  const options = {
+    parse_mode: "HTML" as const,
+    link_preview_options: { is_disabled: true },
+    ...(keyboard ? { reply_markup: keyboard } : {}),
+  };
 
   if (lead.tgMessageId && lead.tgDelivery === "ok") {
     try {
@@ -152,13 +168,14 @@ export type AdminActions = ReturnType<typeof createAdminActions>;
 export function createAdminActions(bot: Bot, deps: BotDeps) {
   const { store } = deps;
   return {
-    async setStatus(id: number, status: LeadStatus): Promise<Lead | undefined> {
+    /** by — кто поменял статус: «админка» (сайт) или «Telegram» (кнопка в боте). */
+    async setStatus(id: number, status: LeadStatus, by = "админка"): Promise<Lead | undefined> {
       const current = await store.get(id);
       if (!current) return undefined;
       if (current.status === status) return current;
       const updated = await store.update(id, (row) => {
         row.status = status;
-        row.statusLog.push({ status, at: new Date().toISOString(), by: "админка" });
+        row.statusLog.push({ status, at: new Date().toISOString(), by });
       });
       if (!updated) return undefined;
       await deliverLead(bot, deps, updated).catch((err) => console.error(err));
@@ -237,7 +254,7 @@ export function createBot(deps: BotDeps): Bot {
         return;
       }
       await ctx.reply(
-        "Готово: уведомления о новых заявках и оплатах будут приходить в этот чат.\nСтатусы и счета — в админке на сайте. Чтобы ответить клиенту, нажмите «Ответить» на его сообщение.",
+        "Готово: уведомления о новых заявках и оплатах будут приходить в этот чат.\nНовую заявку можно подтвердить кнопкой «✅ Подтвердить заказ» прямо здесь. Остальные статусы и счета — в админке на сайте. Чтобы ответить клиенту, нажмите «Ответить» на его сообщение.",
       );
       for (const lead of await store.pendingNotify()) await deliverLead(bot, deps, lead);
       return;
@@ -293,6 +310,30 @@ export function createBot(deps: BotDeps): Bot {
   };
 
   bot.callbackQuery(/^qz:/, (ctx) => onQuizCallback(ctx, quizDeps));
+  // Кнопка «✅ Подтвердить заказ» в карточке заявки у администратора.
+  const adminActions = createAdminActions(bot, deps);
+  bot.callbackQuery(/^ord:ok:(\d{1,12})$/, async (ctx) => {
+    const manager = await store.getManager();
+    if (!manager || ctx.chat?.id !== manager) {
+      await ctx.answerCallbackQuery({ text: "Подтверждать заказы может только администратор.", show_alert: true });
+      return;
+    }
+    const id = Number(ctx.match[1]);
+    const lead = await store.get(id);
+    if (!lead) {
+      await ctx.answerCallbackQuery({ text: `Заказ #${id} не найден.`, show_alert: true });
+      return;
+    }
+    if (lead.status !== "new") {
+      // Уже подтвердили (например, в админке) — просто обновляем карточку, чтобы кнопка пропала.
+      await deliverLead(bot, deps, lead).catch((err) => console.error(err));
+      await ctx.answerCallbackQuery({ text: `Заказ #${id} уже в статусе «${STATUS_TEXT[lead.status]}».` });
+      return;
+    }
+    await adminActions.setStatus(id, "work", "Telegram");
+    await ctx.answerCallbackQuery({ text: `Заказ #${id} подтверждён ✅` });
+  });
+
   // Кнопки из старых карточек заявок (статусы, счёт) больше не работают — подсказываем, где теперь управление.
   bot.callbackQuery(/^(st|inv):/, (ctx) => ctx.answerCallbackQuery({ text: "Управление заказами теперь в админке на сайте.", show_alert: true }));
 

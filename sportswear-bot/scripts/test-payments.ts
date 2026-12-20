@@ -464,7 +464,7 @@ try {
     assert.match(bad?.payload.text ?? "", /устарела/);
     assert.equal(await store.getManager(), 704);
   });
-  await check("уведомление менеджеру — без кнопок", async () => {
+  await check("карточка не новой заявки — без кнопок", async () => {
     sent.length = 0;
     const lead = await store.get(payLead.leadId);
     await admin.setStatus(payLead.leadId, "refused");
@@ -472,6 +472,56 @@ try {
     assert.ok(card, "карточка ушла менеджеру");
     assert.equal(card.payload.reply_markup, undefined);
     assert.ok(lead);
+  });
+
+  const { deliverLead, CONFIRM_PREFIX } = await import("../src/bot/bot.js");
+  async function tgButton(chatId: number, data: string, messageId?: number) {
+    sent.length = 0;
+    await bot.handleUpdate({
+      update_id: updateId++,
+      callback_query: {
+        id: String(updateId),
+        chat_instance: "1",
+        data,
+        from: { id: chatId, is_bot: false, first_name: "Админ" },
+        message: { message_id: messageId ?? 1, date: 0, chat: { id: chatId, type: "private", first_name: "Админ" }, text: "карточка" },
+      },
+    } as any);
+    return sent;
+  }
+  const fresh = await newInvoice(150000);
+  await store.update(fresh.leadId, (row) => {
+    row.status = "new";
+    row.clientChatId = 706;
+  });
+  await check("новая заявка приходит администратору с кнопкой «Подтвердить заказ»", async () => {
+    sent.length = 0;
+    await deliverLead(bot, botDeps, (await store.get(fresh.leadId))!);
+    const card = sent.find((s) => ["sendMessage", "editMessageText"].includes(s.method) && s.payload.chat_id === 704);
+    assert.ok(card, "карточка ушла менеджеру");
+    const button = card.payload.reply_markup?.inline_keyboard?.[0]?.[0];
+    assert.equal(button?.callback_data, `${CONFIRM_PREFIX}${fresh.leadId}`);
+  });
+  await check("чужой чат не может подтвердить заказ", async () => {
+    const calls = await tgButton(707, `${CONFIRM_PREFIX}${fresh.leadId}`);
+    assert.equal((await store.get(fresh.leadId))?.status, "new");
+    assert.match(calls.find((c) => c.method === "answerCallbackQuery")?.payload.text ?? "", /только администратор/);
+  });
+  await check("кнопка в боте подтверждает заказ: статус, история, клиент, кнопка пропадает", async () => {
+    const calls = await tgButton(704, `${CONFIRM_PREFIX}${fresh.leadId}`);
+    const stored = await store.get(fresh.leadId);
+    assert.equal(stored?.status, "work");
+    assert.equal(stored?.statusLog.at(-1)?.by, "Telegram");
+    assert.match(calls.find((c) => c.method === "answerCallbackQuery")?.payload.text ?? "", /подтверждён/);
+    assert.ok(calls.some((c) => c.method === "sendMessage" && c.payload.chat_id === 706), "клиент получил уведомление");
+    const card = calls.find((c) => ["sendMessage", "editMessageText"].includes(c.method) && c.payload.chat_id === 704);
+    assert.ok(card, "карточка обновилась");
+    assert.equal(card.payload.reply_markup, undefined);
+  });
+  await check("повторное нажатие не меняет статус", async () => {
+    const calls = await tgButton(704, `${CONFIRM_PREFIX}${fresh.leadId}`);
+    assert.equal((await store.get(fresh.leadId))?.statusLog.filter((r) => r.status === "work").length, 1);
+    assert.match(calls.find((c) => c.method === "answerCallbackQuery")?.payload.text ?? "", /уже в статусе/);
   });
 
   console.log(`\nГотово, пройдено проверок: ${passed}.`);
